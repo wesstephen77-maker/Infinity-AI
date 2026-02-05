@@ -1,0 +1,103 @@
+import { NextRequest, NextResponse } from "next/server";
+import { prisma } from "@/lib/prisma";
+
+// ========================================
+// GET /api/workforce/email-drafts?status=pending
+// Optional: ?status=sent or ?status=archived
+// ========================================
+export async function GET(req: NextRequest) {
+  try {
+    const { searchParams } = new URL(req.url);
+    const status = searchParams.get("status") ?? "pending";
+
+    const drafts = await prisma.emailDraft.findMany({
+      where: { status },
+      include: { lead: true },
+      orderBy: { createdAt: "asc" },
+    });
+
+    return NextResponse.json({ drafts }, { status: 200 });
+  } catch (error) {
+    console.error("[GET /api/workforce/email-drafts] Error loading drafts:", error);
+    return NextResponse.json({ error: "Failed to load email drafts" }, { status: 500 });
+  }
+}
+
+// ========================================
+// POST /api/workforce/email-drafts
+// Accepts: { email|to, subject, text|body, leadId? }
+// Creates/links a Lead (by recipient email) and saves EmailDraft
+// ========================================
+export async function POST(req: NextRequest) {
+  try {
+    const body = await req.json().catch(() => ({}));
+
+    const recipientRaw = (body.email ?? body.to ?? "").toString().trim();
+    const subject = (body.subject ?? "").toString().trim();
+    const draftBody = (body.body ?? body.text ?? "").toString();
+
+    if (!recipientRaw) {
+      return NextResponse.json({ ok: false, error: "Recipient email is required" }, { status: 400 });
+    }
+    if (!subject) {
+      return NextResponse.json({ ok: false, error: "Subject is required" }, { status: 400 });
+    }
+    if (!draftBody.trim()) {
+      return NextResponse.json({ ok: false, error: "Draft body is required" }, { status: 400 });
+    }
+
+    // Resolve leadId:
+    let resolvedLeadId: string | null = null;
+
+    // If caller sent a leadId and it exists, use it
+    if (body.leadId) {
+      const maybe = await prisma.lead.findUnique({ where: { id: String(body.leadId) } });
+      if (maybe) resolvedLeadId = maybe.id;
+    }
+
+    // Otherwise upsert Lead by recipient email
+    if (!resolvedLeadId) {
+      const email = recipientRaw;
+      const fallbackName = email.includes("@") ? email.split("@")[0] : "Lead";
+
+      const lead = await prisma.lead.upsert({
+        where: { email },
+        create: {
+          email,
+          name: fallbackName || "Lead",
+          source: (body.meta?.source ?? "office").toString(),
+          message: subject,
+        },
+        update: {
+          source: (body.meta?.source ?? "office").toString(),
+          message: subject,
+        },
+      });
+
+      resolvedLeadId = lead.id;
+    }
+
+    const draft = await prisma.emailDraft.create({
+      data: {
+        leadId: resolvedLeadId,
+        subject,
+        body: draftBody,
+        status: "pending",
+        reason: body.reason ? String(body.reason) : null,
+        originalEmailId: body.originalEmailId ? String(body.originalEmailId) : null,
+      },
+    });
+
+    return NextResponse.json({ ok: true, draft }, { status: 200 });
+  } catch (error: any) {
+    console.error("[POST /api/workforce/email-drafts] Error creating draft:", error);
+    return NextResponse.json(
+      {
+        ok: false,
+        error: "Failed to create draft",
+        dev: process.env.NODE_ENV !== "production" ? String(error?.message || error) : undefined,
+      },
+      { status: 500 }
+    );
+  }
+}

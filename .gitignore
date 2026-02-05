@@ -1,0 +1,21 @@
+
+# ---- secrets / local env ----
+.env
+.env.*
+!.env.example
+.vercel
+*.pem
+*.key
+
+# ---- build / deps ----
+node_modules
+.next
+
+# ---- local archives / backups / temp ----
+backups
+tmp
+*.tar.gz
+.DS_Store
+*.swp
+*.swo
+*.tmp

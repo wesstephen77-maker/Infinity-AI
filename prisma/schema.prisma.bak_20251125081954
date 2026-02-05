@@ -1,0 +1,76 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+model User {
+  id        String   @id @default(cuid())
+  name      String
+  email     String   @unique
+  createdAt DateTime @default(now())
+  emails    Email[]
+  leads     Lead[]
+}
+
+model Lead {
+  id        String   @id @default(cuid())
+  name      String
+  email     String   @unique
+  createdAt DateTime @default(now())
+  userId    String?
+  emails    Email[]
+  user      User?    @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+}
+
+model Email {
+  id        String   @id @default(cuid())
+  address   String
+  createdAt DateTime @default(now())
+  body      String
+  leadId    String?
+  subject   String
+  userId    String?
+  updatedAt DateTime @default(now()) @updatedAt
+  lead      Lead?    @relation(fields: [leadId], references: [id])
+  user      User?    @relation(fields: [userId], references: [id])
+}
+
+model Payment {
+  id                String   @id @default(cuid())
+  provider          String
+  providerId        String
+  status            String
+  currency          String?
+  createdAt         DateTime @default(now())
+  updatedAt         DateTime @updatedAt
+  captureId         String?  @unique
+  customId          String?
+  eventId           String
+  feeValue          String?
+  grossValue        String?
+  invoiceId         String?
+  netValue          String?
+  orderId           String?
+  raw               Json
+  providerPaymentId String?
+  amount            Int?
+  plan              String?
+  metadata          Json?
+  userId            String?
+  leadId            String?
+
+  @@unique([provider, providerId])
+}
+
+model Subscriber {
+  id        String   @id
+  email     String   @unique
+  createdAt DateTime @default(now())
+  source    String?
+}

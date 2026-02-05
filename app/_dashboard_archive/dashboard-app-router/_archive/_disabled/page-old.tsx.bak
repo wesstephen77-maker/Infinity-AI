@@ -1,0 +1,20 @@
+import { isAdmin } from "@/lib/auth";
+import RecentSignups from "./components/RecentSignups";
+import DemoDashboard from "./components/DemoDashboard";
+
+export default async function DashboardPage() {
+  const admin = await isAdmin().catch(() => false);
+
+  if (!admin) {
+    return <DemoDashboard />;
+  }
+
+  return (
+    <main className="ia-bg-grid ia-noise min-h-screen text-neutral-200 p-6 space-y-6">
+      <h1 className="ia-gradient-text text-3xl font-bold">Infinity AI — Dashboard</h1>
+
+      {/* Your real widgets go here; RecentSignups shown as example */}
+      <RecentSignups />
+    </main>
+  );
+}

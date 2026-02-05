@@ -1,0 +1,79 @@
+import { NextResponse } from "next/server";
+import { prisma } from "@/lib/prisma";
+import { google } from "googleapis";
+
+function jsonError(message: string, status = 500) {
+  return NextResponse.json({ ok: false, error: message }, { status });
+}
+
+function requireString(v: any, name: string) {
+  if (!v || typeof v !== "string" || !v.trim()) {
+    throw new Error(`Missing or invalid field: ${name}`);
+  }
+  return v.trim();
+}
+
+// NOTE: for now we use a single demo user key to match your existing /office/setup route.
+// Once you’re ready, we’ll swap this to real NextAuth user id/email.
+const DEMO_USER_ID = "cmj3722g300001baubmh3az4r";
+
+export async function POST(req: Request) {
+  try {
+    const body = await req.json().catch(() => ({}));
+
+    const summary = requireString(body.summary, "summary");
+    const description = typeof body.description === "string" ? body.description : "";
+    const startISO = requireString(body.startISO, "startISO"); // e.g. 2025-12-16T14:00:00-07:00
+    const endISO = requireString(body.endISO, "endISO");
+    const timeZone =
+      typeof body.timeZone === "string" && body.timeZone.trim()
+        ? body.timeZone.trim()
+        : "America/Phoenix";
+
+    const attendees =
+      Array.isArray(body.attendees) ? body.attendees.filter((x: any) => typeof x === "string") : [];
+
+    const conn = await prisma.calendarConnection.findUnique({
+      where: { userId: DEMO_USER_ID },
+    });
+
+    if (!conn?.accessToken) {
+      return jsonError("Calendar not connected for this user.", 401);
+    }
+
+    const oauth2 = new google.auth.OAuth2(
+      process.env.GOOGLE_CLIENT_ID,
+      process.env.GOOGLE_CLIENT_SECRET,
+      process.env.GOOGLE_REDIRECT_URI
+    );
+
+    oauth2.setCredentials({
+      access_token: conn.accessToken || undefined,
+      refresh_token: conn.refreshToken || undefined,
+    });
+
+    const calendar = google.calendar({ version: "v3", auth: oauth2 });
+
+    const calendarId = conn.calendarId || "primary";
+
+    const event = await calendar.events.insert({
+      calendarId,
+      requestBody: {
+        summary,
+        description,
+        start: { dateTime: startISO, timeZone },
+        end: { dateTime: endISO, timeZone },
+        attendees: attendees.length ? attendees.map((email: string) => ({ email })) : undefined,
+      },
+    });
+
+    return NextResponse.json({
+      ok: true,
+      calendarId,
+      eventId: event.data.id,
+      htmlLink: event.data.htmlLink,
+    });
+  } catch (e: any) {
+    return jsonError(e?.message || "Failed to create calendar event.", 500);
+  }
+}

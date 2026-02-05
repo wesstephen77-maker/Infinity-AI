@@ -1,0 +1,66 @@
+import { NextResponse } from "next/server";
+import { prisma } from "@/lib/prisma";
+
+export async function POST(request: Request) {
+  try {
+    const contentType = request.headers.get("content-type") || "";
+    let data: Record<string, any> = {};
+
+    if (contentType.includes("application/json")) {
+      data = await request.json();
+    } else {
+      const formData = await request.formData();
+      formData.forEach((value, key) => {
+        data[key] = value;
+      });
+    }
+
+    const rawName = data.name as string | undefined;
+    const email = (data.email as string | undefined) || "";
+    const phone = (data.phone as string | undefined) || null;
+    const source = (data.source as string | undefined) || null;
+
+    if (!email) {
+      return NextResponse.json(
+        { error: "Email is required" },
+        { status: 400 }
+      );
+    }
+
+    // Always provide a non-null string for `name`
+    let safeName: string;
+    if (typeof rawName === "string" && rawName.trim().length > 0) {
+      safeName = rawName.trim();
+    } else {
+      // derive something from email or fallback
+      const localPart = email.split("@")[0] || "";
+      safeName = localPart || "Unknown";
+    }
+
+    // If a lead with this email already exists, just return it
+    let lead = await prisma.lead.findFirst({
+      where: { email },
+    });
+
+    if (!lead) {
+      lead = await prisma.lead.create({
+        data: {
+          name: safeName,
+          email,
+          phone,
+          source,
+        },
+      });
+    }
+
+    return NextResponse.json({ success: true, lead }, { status: 200 });
+  } catch (err: any) {
+    console.error("Error creating lead", err);
+    const message =
+      typeof err?.message === "string" ? err.message : "Internal server error";
+    return NextResponse.json(
+      { error: message },
+      { status: 500 }
+    );
+  }
+}

@@ -1,0 +1,3 @@
+-- Placeholder migration created locally to match Neon DB history.
+-- This migration was already applied in the database but was missing from this repo.
+-- DO NOT EDIT unless you are reconstructing historical migration SQL intentionally.

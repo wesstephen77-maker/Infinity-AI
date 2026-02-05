@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1600" height="900">
+  <defs>
+    <linearGradient id="bg" x1="0" x2="1"><stop offset="0" stop-color="#0c1828"/><stop offset="1" stop-color="#0f2235"/></linearGradient>
+  </defs>
+  <rect width="100%" height="100%" fill="url(#bg)"/>
+  <rect x="160" y="160" width="1280" height="580" rx="20" fill="#0f1b2e" stroke="#6fb0ff" opacity=".9"/>
+  <rect x="160" y="160" width="1280" height="60" rx="20" fill="#14243b"/>
+  <!-- Handset -->
+  <path d="M420 560c110 120 260 160 370 50l60 30c20 10 40-10 40-30v-70c0-18-16-34-34-42l-100-42c-28 36-66 66-100 76-30-10-84-44-120-96 10-34 44-72 76-100l-42-100c-8-18-24-34-42-34h-70c-20 0-40 20-30 40l30 60c-120 120-70 270 50 370z" fill="#1b3356" opacity=".8"/>
+  <!-- Voice waveform -->
+  <g fill="#7fb7ff">
+    <rect x="840" y="420" width="6" height="120" rx="3"/><rect x="860" y="380" width="6" height="200" rx="3"/>
+    <rect x="880" y="440" width="6" height="100" rx="3"/><rect x="900" y="360" width="6" height="220" rx="3"/>
+    <rect x="920" y="400" width="6" height="140" rx="3"/><rect x="940" y="420" width="6" height="120" rx="3"/>
+  </g>
+  <text x="180" y="140" fill="#cfe2ff" font-family="Inter,Arial" font-size="30">AI Phone Calls</text>
+</svg>

@@ -1,0 +1,91 @@
+import { NextResponse } from "next/server";
+
+export const runtime = "nodejs";
+
+// Helper to create a PayPal order for VIP / Accelerator
+async function createVipOrder() {
+  const base = process.env.PAYPAL_API_BASE;
+  const clientId = process.env.PAYPAL_CLIENT_ID;
+  const clientSecret = process.env.PAYPAL_CLIENT_SECRET;
+
+  if (!base || !clientId || !clientSecret) {
+    console.error("Missing PayPal env vars (VIP)", {
+      hasBase: !!base,
+      hasClientId: !!clientId,
+      hasClientSecret: !!clientSecret,
+    });
+    return NextResponse.json(
+      {
+        error: "Missing PayPal configuration",
+        details: {
+          PAYPAL_API_BASE: !!base,
+          PAYPAL_CLIENT_ID: !!clientId,
+          PAYPAL_CLIENT_SECRET: !!clientSecret,
+        },
+      },
+      { status: 500 }
+    );
+  }
+
+  const auth = Buffer.from(`${clientId}:${clientSecret}`).toString("base64");
+
+  try {
+    const res = await fetch(`${base}/v2/checkout/orders`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Basic ${auth}`,
+      },
+      body: JSON.stringify({
+        intent: "CAPTURE",
+        purchase_units: [
+          {
+            amount: {
+              currency_code: "USD",
+              value: "199.99",
+            },
+            description: "Infinity AI Cashflow VIP Accelerator",
+          },
+        ],
+      }),
+    });
+
+    const text = await res.text();
+
+    if (!res.ok) {
+      console.error("PayPal create order failed (vip)", {
+        status: res.status,
+        body: text,
+      });
+      return NextResponse.json(
+        {
+          error: "PayPal API error while creating VIP order",
+          status: res.status,
+          body: text,
+        },
+        { status: 500 }
+      );
+    }
+
+    const data = JSON.parse(text);
+    return NextResponse.json({ id: data.id });
+  } catch (err: any) {
+    console.error("Unexpected error creating PayPal VIP order", err);
+    return NextResponse.json(
+      {
+        error: "Unexpected server error creating VIP order",
+        message: err?.message ?? "Unknown error",
+      },
+      { status: 500 }
+    );
+  }
+}
+
+export async function POST() {
+  return createVipOrder();
+}
+
+// Allow GET for quick testing in browser
+export async function GET() {
+  return createVipOrder();
+}

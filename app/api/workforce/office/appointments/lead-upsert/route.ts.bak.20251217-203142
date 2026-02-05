@@ -1,0 +1,62 @@
+import { NextResponse } from "next/server";
+import { prisma } from "@/lib/prisma";
+
+function digitsOnly(v: string) {
+  return (v || "").replace(/\D/g, "");
+}
+
+function toFallbackEmail(emailRaw: any, phoneRaw: any) {
+  const email = (emailRaw || "").toString().trim().toLowerCase();
+  if (email && /^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) return email;
+
+  const phoneDigits = digitsOnly((phoneRaw || "").toString());
+  if (phoneDigits) return `office-${phoneDigits}@infinityai.local`;
+
+  // last resort: unique placeholder email so Prisma never gets null
+  return `office-unknown-${Date.now()}@infinityai.local`;
+}
+
+export async function POST(req: Request) {
+  try {
+    const body = await req.json();
+
+    const name = (body?.name || "").toString().trim() || null;
+    const phone = (body?.phone || "").toString().trim() || null;
+
+    // accept either `email` or `attendeeEmail`
+    const email = toFallbackEmail(body?.email ?? body?.attendeeEmail ?? null, phone);
+
+    // IMPORTANT:
+    // Tier 1 + Analytics expect leadStatus like: cold|warm|hot|readyToBuy (or null).
+    // Using "new" can misclassify in your analytics logic.
+    const now = new Date();
+
+    const lead = await prisma.lead.upsert({
+      where: { email },
+      update: {
+        name,
+        phone,
+        source: "office",
+        leadStatus: "cold",
+        leadScore: 10,
+        lastContactType: "office",
+        lastContactAt: now,
+      },
+      create: {
+        name,
+        email,
+        phone,
+        source: "office",
+        leadStatus: "cold",
+        leadScore: 10,
+        lastContactType: "office",
+        lastContactAt: now,
+      },
+    });
+
+    return NextResponse.json({ ok: true, lead, leadId: lead.id });
+  } catch (err) {
+    console.error("Office lead-only upsert failed:", err);
+    return NextResponse.json({ ok: false, error: "Internal server error" }, { status: 500 });
+  }
+}

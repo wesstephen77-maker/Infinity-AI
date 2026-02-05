@@ -1,0 +1,51 @@
+import { NextRequest, NextResponse } from "next/server";
+import { prisma } from "@/lib/prisma";
+import { sendSms } from "@/lib/twilioClient";
+
+export async function POST(req: NextRequest) {
+  try {
+    const body = await req.json();
+    const phone: string | undefined = body.phone;
+    const message: string | undefined = body.message;
+
+    if (!phone) {
+      return NextResponse.json(
+        { error: "Missing phone number" },
+        { status: 400 }
+      );
+    }
+
+    if (!message) {
+      return NextResponse.json(
+        { error: "Missing message text" },
+        { status: 400 }
+      );
+    }
+
+    // 🔒 Respect SMS opt-out
+    const lead = await prisma.lead.findFirst({
+      where: { phone },
+    });
+
+    if (lead?.smsOptOut) {
+      return NextResponse.json(
+        {
+          ok: false,
+          skipped: true,
+          reason: "Lead has opted out of SMS.",
+        },
+        { status: 200 }
+      );
+    }
+
+    await sendSms(phone, message);
+
+    return NextResponse.json({ ok: true });
+  } catch (err: any) {
+    console.error("[SMS-SEND] Error:", err);
+    return NextResponse.json(
+      { error: err?.message || "Failed to send SMS." },
+      { status: 500 }
+    );
+  }
+}

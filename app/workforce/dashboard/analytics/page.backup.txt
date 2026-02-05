@@ -1,0 +1,2426 @@
+"use client";
+
+import { useEffect, useMemo, useState } from "react";
+import { PendingRepliesSection } from "@/components/workforce/PendingRepliesSection";
+
+type Lead = {
+  id: string;
+  name: string | null;
+  email: string | null;
+  phone: string | null;
+  source: string | null;
+  leadScore: number | null;
+  leadStatus: string | null;
+  smsOptOut: boolean | null;
+  lastContactAt: string | null;
+  lastContactType: string | null;
+};
+
+type AnalyticsResponse = {
+  totalLeads: number;
+  statusCounts: {
+    cold: number;
+    warm: number;
+    hot: number;
+    readyToBuy: number;
+  };
+  sourceCounts: Record<string, number>;
+  avgScore: number;
+  leads: Lead[];
+  hotLeads: Lead[];
+  warmLeads: Lead[];
+  coldLeads: Lead[];
+  readyLeads: Lead[];
+};
+
+type FollowupItem = {
+  leadId: string;
+  name: string;
+  email: string | null;
+  reason: string;
+};
+
+type FollowupsResponse = {
+  call: FollowupItem[];
+  email: FollowupItem[];
+  reengage: FollowupItem[];
+};
+
+export default function WorkforceAnalyticsPage() {
+  const [analytics, setAnalytics] = useState<AnalyticsResponse | null>(null);
+  const [insights, setInsights] = useState<string>("");
+  const [followups, setFollowups] = useState<FollowupsResponse | null>(null);
+  const [loading, setLoading] = useState(true);
+
+  const [search, setSearch] = useState("");
+  const [statusFilter, setStatusFilter] = useState<
+    "all" | "cold" | "warm" | "hot" | "readyToBuy"
+  >("all");
+  const [minScore, setMinScore] = useState<number>(0);
+
+  const [importing, setImporting] = useState(false);
+  const [importStatus, setImportStatus] = useState<string>("");
+  const [showHelp, setShowHelp] = useState(false);
+  const [reportEmails, setReportEmails] = useState("");
+  const [reportStatus, setReportStatus] = useState<string | null>(null);
+  const [sendingReport, setSendingReport] = useState(false);
+
+  // 🔥 Selection + bulk email UI state
+  const [selectedLeadIds, setSelectedLeadIds] = useState<string[]>([]);
+
+  const [bulkMode, setBulkMode] = useState<"none" | "reengage" | "promo">(
+    "none"
+  );
+  const [bulkSubject, setBulkSubject] = useState("");
+  const [bulkBody, setBulkBody] = useState("");
+  const [bulkSending, setBulkSending] = useState(false);
+
+  // Separate arrays so we stop “deleting” rows when toggling selection:
+  // - bulkTargetIds = who appears in the modal
+  // - bulkSelectedIds = who is actually checked for sending
+  const [bulkTargetIds, setBulkTargetIds] = useState<string[]>([]);
+  const [bulkSelectedIds, setBulkSelectedIds] = useState<string[]>([]);
+
+  // AI generation options for bulk email
+  const [bulkTemplate, setBulkTemplate] = useState<
+    "checkin" | "offer" | "update"
+  >("checkin");
+  const [bulkPromptNote, setBulkPromptNote] = useState("");
+  const [bulkGenerating, setBulkGenerating] = useState(false);
+
+  // Edit / Delete lead state
+  const [editLead, setEditLead] = useState<Lead | null>(null);
+  const [showEditModal, setShowEditModal] = useState(false);
+
+  const [deleteLeadId, setDeleteLeadId] = useState<string | null>(null);
+  const [deleteLeadName, setDeleteLeadName] = useState<string | null>(null);
+
+  const [actionStatus, setActionStatus] = useState<string>("");
+
+  // Single-lead AI Email / AI Call modal
+  const [singleMode, setSingleMode] = useState<"email" | "call" | null>(null);
+  const [singleLead, setSingleLead] = useState<Lead | null>(null);
+  const [singleTemplate, setSingleTemplate] = useState<
+    "checkin" | "schedule" | "update"
+  >("checkin");
+  const [singleInstructions, setSingleInstructions] = useState("");
+  const [singleProcessing, setSingleProcessing] = useState(false);
+  const [smsStatus, setSmsStatus] = useState<Record<string, string>>({});
+  const [callStatus, setCallStatus] = useState<Record<string, string>>({});
+  const [emailStatus, setEmailStatus] = useState<Record<string, string>>({});
+
+  // Transcript viewer state
+  const [transcriptLead, setTranscriptLead] = useState<Lead | null>(null);
+  const [transcriptText, setTranscriptText] = useState("");
+  const [transcriptLoading, setTranscriptLoading] = useState(false);
+
+  // Beta feedback state
+  const [showFeedbackModal, setShowFeedbackModal] = useState(false);
+  const [feedbackText, setFeedbackText] = useState("");
+  const [feedbackContact, setFeedbackContact] = useState("");
+  const [feedbackSending, setFeedbackSending] = useState(false);
+
+    useEffect(() => {
+    async function load() {
+      try {
+        const [aRes, iRes, fRes] = await Promise.all([
+          fetch("/api/workforce/analytics"),
+          fetch("/api/workforce/insights"),
+          fetch("/api/workforce/followups"),
+        ]);
+
+        if (aRes.ok) {
+          const a = await aRes.json();
+          setAnalytics(a);
+        }
+
+        if (iRes.ok) {
+          const i = await iRes.json();
+          setInsights(i.insights ?? "");
+        }
+
+        if (fRes.ok) {
+          const f = await fRes.json();
+          setFollowups(f);
+        }
+      } catch (err) {
+        console.error("[WorkforceAnalyticsPage] load error:", err);
+      } finally {
+        setLoading(false);
+      }
+    }
+
+    load();
+  }, []);
+
+  const totalStatus = useMemo(() => {
+    if (!analytics) return 1;
+    const { statusCounts } = analytics;
+    return (
+      statusCounts.cold +
+        statusCounts.warm +
+        statusCounts.hot +
+        statusCounts.readyToBuy || 1
+    );
+  }, [analytics]);
+
+  const filteredLeads = useMemo(() => {
+    if (!analytics) return [];
+    return analytics.leads.filter((lead) => {
+      const q = search.trim().toLowerCase();
+
+      if (q) {
+        const hit =
+          (lead.name || "").toLowerCase().includes(q) ||
+          (lead.email || "").toLowerCase().includes(q) ||
+          (lead.phone || "").toLowerCase().includes(q) ||
+          (lead.source || "").toLowerCase().includes(q);
+        if (!hit) return false;
+      }
+
+      if (statusFilter !== "all") {
+        if ((lead.leadStatus ?? "cold") !== statusFilter) return false;
+      }
+
+      if (minScore > 0) {
+        const score = lead.leadScore ?? 0;
+        if (score < minScore) return false;
+      }
+
+      return true;
+    });
+  }, [analytics, search, statusFilter, minScore]);
+
+
+
+  const isLeadSelected = (id: string) => selectedLeadIds.includes(id);
+
+  const toggleLeadSelected = (id: string) => {
+    setSelectedLeadIds((prev) =>
+      prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]
+    );
+  };
+
+  const selectAllFiltered = () => {
+    setSelectedLeadIds(filteredLeads.map((l) => l.id));
+  };
+
+  const clearSelection = () => {
+    setSelectedLeadIds([]);
+  };
+
+  function openEditLead(lead: Lead) {
+    setEditLead(lead);
+    setShowEditModal(true);
+
+  function closeEditModal() {
+    setShowEditModal(false);
+    setEditLead(null);
+
+  function openDeleteLead(lead: Lead) {
+    setDeleteLeadId(lead.id);
+    setDeleteLeadName(lead.name || lead.email || "this lead");
+
+  function closeDeleteModal() {
+    setDeleteLeadId(null);
+    setDeleteLeadName(null);
+
+  // 🔥 Open bulk email modal, optionally with an override list of lead IDs
+  function openBulkMode(mode: "reengage" | "promo", overrideIds?: string[]) {
+    if (!analytics) return;
+
+    const baseIds =
+      overrideIds && overrideIds.length ? overrideIds : selectedLeadIds;
+
+    if (!baseIds.length) {
+      alert("Select at least one lead first for bulk email.");
+      return;
+
+    setBulkMode(mode);
+    setBulkSubject("");
+    setBulkBody("");
+    setBulkTemplate("checkin");
+    setBulkPromptNote("");
+
+    // 🔑 Store who is in the modal, but start with NOTHING selected
+    setBulkTargetIds(baseIds);
+    setBulkSelectedIds([]);
+
+  function closeBulkModal() {
+    setBulkMode("none");
+    setBulkSubject("");
+    setBulkBody("");
+    setBulkPromptNote("");
+    setBulkTargetIds([]);
+    setBulkSelectedIds([]);
+
+  async function handleBulkSend() {
+    if (bulkMode === "none") return;
+    if (!bulkSelectedIds.length) {
+      alert("No recipients selected.");
+      return;
+
+    if (!bulkSubject.trim() || !bulkBody.trim()) {
+      alert("Please provide both a subject and body for the email.");
+      return;
+
+      setBulkSending(true);
+      setActionStatus("");
+
+      const res = await fetch("/api/workforce/bulk-email", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          leadIds: bulkSelectedIds,
+          subject: bulkSubject,
+          body: bulkBody,
+          mode: bulkMode,
+        }),
+      });
+
+        const errJson = await res.json().catch(() => ({}));
+        console.error("[WorkforceAnalyticsPage] bulk-email error:", errJson);
+        alert(
+          errJson.error ||
+            "Bulk email failed. Make sure /api/workforce/bulk-email is implemented."
+        );
+        return;
+
+      setActionStatus(
+        `${bulkMode === "reengage" ? "Re-engage" : "Promotion"} email sent to ${
+          bulkSelectedIds.length
+        } lead(s).`
+      );
+      closeBulkModal();
+      clearSelection();
+
+  async function handleGenerateBulkEmail() {
+    if (bulkMode === "none") return;
+    if (!bulkSelectedIds.length) {
+      alert("No recipients selected for AI generation.");
+      return;
+
+      setBulkGenerating(true);
+
+      const res = await fetch("/api/workforce/bulk-email/generate", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          leadIds: bulkSelectedIds,
+          mode: bulkMode,
+          template: bulkTemplate,
+          note: bulkPromptNote,
+        }),
+      });
+
+        const errJson = await res.json().catch(() => ({}));
+        console.error(
+          "[WorkforceAnalyticsPage] bulk-email generate error:",
+          errJson
+        );
+        alert(
+          errJson.error ||
+            "AI generation failed. Make sure /api/workforce/bulk-email/generate is implemented."
+        );
+        return;
+
+      const data = await res.json();
+      if (data.subject) setBulkSubject(data.subject);
+      if (data.body) setBulkBody(data.body);
+
+  async function handleConfirmDeleteLead() {
+    if (!deleteLeadId) return;
+
+      setActionStatus("");
+      const res = await fetch("/api/workforce/leads/delete", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({ id: deleteLeadId }),
+      });
+
+        const errJson = await res.json().catch(() => ({}));
+        console.error("[WorkforceAnalyticsPage] delete lead error:", errJson);
+        alert(
+          errJson.error ||
+            "Delete failed. Make sure /api/workforce/leads/delete is implemented."
+        );
+        return;
+
+      setActionStatus("Lead deleted and related records cleaned up.");
+      closeDeleteModal();
+      window.location.reload();
+
+  async function handleSaveEditLead() {
+    if (!editLead) return;
+
+      setActionStatus("");
+      const res = await fetch("/api/workforce/leads/update", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify(editLead),
+      });
+
+        const errJson = await res.json().catch(() => ({}));
+        console.error("[WorkforceAnalyticsPage] update lead error:", errJson);
+        alert(
+          errJson.error ||
+            "Update failed. Make sure /api/workforce/leads/update is implemented."
+        );
+        return;
+
+      setActionStatus("Lead updated successfully.");
+      closeEditModal();
+      window.location.reload();
+
+  // Real outbound AI call wiring
+  async function handleCallLead(leadId: string, instructions?: string) {
+    if (!analytics) {
+      alert("Analytics not loaded yet. Please try again in a moment.");
+      return;
+
+    const lead = analytics.leads.find((l) => l.id === leadId);
+
+    if (!lead) {
+      alert("Could not find that lead in analytics.");
+      return;
+
+    if (!lead.phone) {
+      alert("This lead does not have a phone number on file.");
+      return;
+
+      setActionStatus("Triggering outbound AI call...");
+      const res = await fetch("/api/workforce/outbound-call", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          leadId,
+          name: lead.name,
+          phone: lead.phone,
+          email: lead.email,
+          source: lead.source,
+          note: instructions ?? null,
+        }),
+      });
+
+        const errJson = await res.json().catch(() => ({}));
+        console.error("[WorkforceAnalyticsPage] outbound-call error:", errJson);
+        alert(
+          errJson.error ||
+            "Outbound AI call failed. Check server logs for more detail."
+        );
+        setActionStatus("");
+        return;
+
+      setActionStatus("Outbound AI call triggered for this lead.");
+      setCallStatus(prev => ({ ...prev, [leadId]: "called" }));
+      setTimeout(() => {
+        setCallStatus(prev => ({ ...prev, [leadId]: "" }));
+      }, 2500);
+
+  async function handleSubmitFeedback() {
+    if (!feedbackText.trim()) {
+      alert("Please enter your feedback before sending.");
+      return;
+
+      setFeedbackSending(true);
+      setActionStatus("");
+
+      const res = await fetch("/api/workforce/feedback", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          message: feedbackText,
+          contact: feedbackContact || null,
+        }),
+      });
+
+        const errJson = await res.json().catch(() => ({}));
+        console.error("[WorkforceAnalyticsPage] feedback error:", errJson);
+        alert(
+          errJson.error ||
+            "Feedback failed to send. Make sure /api/workforce/feedback is implemented."
+        );
+        return;
+
+      setFeedbackText("");
+      setFeedbackContact("");
+      setShowFeedbackModal(false);
+      setActionStatus(
+        "Thank you for your feedback — the Infinity AI team has been notified."
+      );
+
+  async function openTranscript(lead: Lead) {
+    setTranscriptLead(lead);
+    setTranscriptText("");
+    setTranscriptLoading(true);
+
+      const res = await fetch(
+        "/api/workforce/transcripts?leadId=" + encodeURIComponent(lead.id)
+      );
+
+        const errJson = await res.json().catch(() => ({}));
+        console.error("[WorkforceAnalyticsPage] transcript error:", errJson);
+        setTranscriptText(
+          errJson.error ||
+            "Could not load transcript for this lead. Check the transcript API."
+        );
+        return;
+
+      const data = await res.json();
+      setTranscriptText(
+        data.transcript || "No transcript found yet for this lead."
+      );
+
+  function closeTranscriptModal() {
+    setTranscriptLead(null);
+    setTranscriptText("");
+    setTranscriptLoading(false);
+
+  async function handleSendFollowupEmail(
+    leadId: string,
+    kind: "email" | "reengage"
+  ) {
+
+      const res = await fetch("/api/workforce/email-drafts/send-followup", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({ leadId, kind }),
+      });
+
+        const errJson = await res.json().catch(() => ({}));
+        console.error(
+          "[WorkforceAnalyticsPage] send-followup error:",
+          errJson
+        );
+        alert(
+          errJson.error ||
+            "Follow-up email failed. Make sure /api/workforce/email-drafts/send-followup is implemented."
+        );
+        return;
+
+            setActionStatus(
+        kind === "email"
+          ? "Follow-up email generated/sent for this lead."
+          : "Re-engage email generated/sent for this lead."
+      );
+      setEmailStatus(prev => ({ ...prev, [leadId]: "sent" }));
+      setTimeout(() => {
+        setEmailStatus(prev => ({ ...prev, [leadId]: "" }));
+      }, 2500);
+
+  async function handleSendSms(phone: string) {
+    if (!phone) {
+      alert("This lead does not have a phone number on file.");
+      return;
+
+      setActionStatus("");
+      const res = await fetch("/api/workforce/sms/send", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          phone,
+          message:
+            "Hey, this is Infinity AI Workforce following up. Reply here with any questions or to book a quick call. Reply STOP to opt out.",
+        }),
+      });
+
+        const errJson = await res.json().catch(() => ({}));
+
+        console.error("[WorkforceAnalyticsPage] sms/send error:", errJson);
+        alert(
+          errJson.error ||
+            "SMS send failed. Make sure /api/workforce/sms/send is implemented."
+        );
+        return;
+
+      setSmsStatus(prev => ({ ...prev, [phone]: "sent" }));
+      setTimeout(() => setSmsStatus(prev => ({ ...prev, [phone]: "" })), 2500);
+
+  async function handleCsvFileChange(e: any) {
+    const file = e.target.files?.[0];
+    if (!file) return;
+
+    setImportStatus("");
+    setImporting(true);
+
+      const text = await file.text();
+      const rows = text
+        .split(/\r?\n/)
+        .map((r) => r.trim())
+        .filter((r) => r.length > 0);
+
+      if (rows.length < 2) {
+        setImportStatus("CSV appears to be empty or missing data rows.");
+        setImporting(false);
+        return;
+
+      const headerRow = rows[0];
+      const headers = headerRow
+        .split(",")
+        .map((h) => h.trim())
+        .filter((h) => h.length > 0);
+
+      if (!headers.length) {
+        setImportStatus("Could not detect headers in CSV.");
+        setImporting(false);
+        return;
+
+      const normalizedHeaders = headers.map((h) => h.toLowerCase());
+
+      const leadsToImport: any[] = [];
+
+      for (let i = 1; i < rows.length; i++) {
+        const row = rows[i];
+        const cols = row.split(",");
+
+        if (cols.length === 1 && cols[0].trim() === "") continue;
+
+        const raw: Record<string, string> = {};
+        normalizedHeaders.forEach((key, idx) => {
+          raw[key] = (cols[idx] ?? "").trim();
+        });
+
+        const email =
+          raw["email"] ||
+          raw["e-mail"] ||
+          raw["mail"] ||
+          raw["email address"] ||
+          "";
+
+        if (!email) {
+          continue;
+
+        const name =
+          raw["name"] ||
+          raw["full name"] ||
+          raw["fullname"] ||
+          raw["contact"] ||
+          "";
+
+        const phone =
+          raw["phone"] ||
+          raw["phone number"] ||
+          raw["mobile"] ||
+          raw["cell"] ||
+          "";
+
+        const source =
+          raw["source"] ||
+          raw["lead source"] ||
+          raw["origin"] ||
+          "import:csv";
+
+        const scoreRaw = raw["leadscore"] || raw["score"] || "";
+        const leadScore = scoreRaw ? Number(scoreRaw) : undefined;
+
+        const leadStatus =
+          raw["leadstatus"] ||
+          raw["status"] ||
+          raw["stage"] ||
+          undefined;
+
+        const lastContactAt =
+          raw["lastcontactat"] ||
+          raw["last contact at"] ||
+          raw["last_contact_at"] ||
+          "";
+
+        const lastContactType =
+          raw["lastcontacttype"] ||
+          raw["last contact type"] ||
+          raw["last_contact_type"] ||
+          "";
+
+        const message =
+          raw["message"] ||
+          raw["notes"] ||
+          raw["note"] ||
+          raw["comment"] ||
+          "";
+
+        leadsToImport.push({
+          name: name || null,
+          email,
+          phone: phone || null,
+          source,
+          leadScore: isNaN(leadScore as any) ? undefined : leadScore,
+          leadStatus: leadStatus || null,
+          lastContactAt: lastContactAt || null,
+          lastContactType: lastContactType || null,
+          message: message || null,
+        });
+
+      if (!leadsToImport.length) {
+        setImportStatus(
+          "No valid leads found in CSV (need at least an email column)."
+        );
+        setImporting(false);
+        return;
+
+      setImportStatus(
+        `Parsed ${leadsToImport.length} lead(s). Uploading to Workforce...`
+      );
+
+      const res = await fetch("/api/workforce/import-leads", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          leads: leadsToImport,
+          defaultSource: "import:csv",
+          autoScore: true,
+        }),
+      });
+
+        const errJson = await res.json().catch(() => ({}));
+        setImportStatus(
+          `Import failed: ${errJson.error || "Unknown server error"}`
+        );
+        setImporting(false);
+        return;
+
+      const result = await res.json();
+      setImportStatus(
+        `Import complete: ${result.imported} new, ${result.updated} updated, ${result.skipped} skipped.`
+      );
+
+      setTimeout(() => {
+        window.location.reload();
+      }, 1200);
+
+        // Daily report sending from Analytics temporarily disabled
+
+    setTimeout(() => {
+
+    }, 4000);
+
+    // 🧠 Single-lead AI Email / AI Call modal helpers
+  function openSingleAction(lead: Lead, mode: "email" | "call") {
+    setSingleLead(lead);
+    setSingleMode(mode);
+    setSingleTemplate(mode === "email" ? "checkin" : "schedule");
+    setSingleInstructions("");
+    setSingleProcessing(false);
+
+  function closeSingleModal() {
+    setSingleLead(null);
+    setSingleMode(null);
+    setSingleInstructions("");
+    setSingleProcessing(false);
+
+  function handleSingleConfirm() {
+    if (!singleLead || !singleMode) return;
+
+    setSingleProcessing(true);
+
+    if (singleMode === "email") {
+      // For email: hand off to the bulk composer with just this lead,
+      // pre-filling the AI template + guidance note.
+      openBulkMode("reengage", [singleLead.id]);
+      setBulkTemplate(
+        singleTemplate === "checkin"
+          ? "checkin"
+          : singleTemplate === "update"
+          ? "update"
+          : "offer"
+      );
+      setBulkPromptNote(singleInstructions);
+      setSingleProcessing(false);
+      closeSingleModal();
+    } else {
+      // For call: log + friendly alert for now; backend wiring next.
+      handleCallLead(singleLead.id, singleInstructions);
+      setSingleProcessing(false);
+      closeSingleModal();
+
+  if (loading || !analytics) {
+    return (
+      <div className="p-6 text-slate-200 bg-slate-950 min-h-screen">
+        <h1 className="text-3xl font-semibold mb-4">
+          Infinity AI Workforce — Analytics
+        </h1>
+        <p className="text-slate-400">Loading analytics...</p>
+      </div>
+    );
+
+  const {
+    totalLeads,
+    statusCounts,
+    avgScore,
+    sourceCounts,
+    hotLeads,
+    warmLeads,
+    readyLeads,
+  } = analytics;
+
+  const hotConversion =
+    totalLeads > 0
+      ? ((statusCounts.hot + statusCounts.readyToBuy) / totalLeads) * 100
+      : 0;
+  const warmConversion =
+    totalLeads > 0 ? (statusCounts.warm / totalLeads) * 100 : 0;
+
+  // Stubbed daily report sender for Analytics (Tier 3)
+  // Keeps the UI responsive without wiring backend yet.
+  function handleSendDailyReport() {
+    setReportStatus(
+      "Daily report sending from Analytics is temporarily disabled (beta)."
+    );
+    setTimeout(() => {
+      setReportStatus(null);
+    }, 4000);
+  }
+
+  function leadsToCsv(leads: Lead[]): string {
+    const header = [
+      "id",
+      "name",
+      "email",
+      "phone",
+      "source",
+      "leadScore",
+      "leadStatus",
+      "lastContactAt",
+      "lastContactType",
+    ];
+    const rows = leads.map((l) => [
+      l.id,
+      l.name ?? "",
+      l.email ?? "",
+      l.phone ?? "",
+      l.source ?? "",
+      (l.leadScore ?? "").toString(),
+      l.leadStatus ?? "",
+      l.lastContactAt ?? "",
+      l.lastContactType ?? "",
+    ]);
+    return (
+      header.join(",") +
+      "\n" +
+      rows.map((r) => r.map(escapeCsvCell).join(",")).join("\n")
+    );
+  }
+
+  function escapeCsvCell(value: string): string {
+    if (value.includes(",") || value.includes('"') || value.includes("\n")) {
+      return `"${value.replace(/"/g, '""')}"`;
+    }
+    return value;
+  }
+
+  function downloadCsv(filename: string, leads: Lead[]) {
+    const csv = leadsToCsv(leads);
+    const blob = new Blob([csv], { type: "text/csv;charset=utf-8;" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.setAttribute("download", filename);
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    URL.revokeObjectURL(url);
+  }
+
+  // Bulk modal helpers (list + selection inside modal)
+  const bulkLeads =
+    bulkMode === "none"
+      ? []
+      : analytics.leads.filter((l) => bulkTargetIds.includes(l.id));
+
+  const allBulkIds = bulkLeads.map((l) => l.id);
+  const allBulkSelected =
+    allBulkIds.length > 0 &&
+    allBulkIds.every((id) => bulkSelectedIds.includes(id));
+
+  function toggleBulkLead(id: string) {
+    setBulkSelectedIds((prev) =>
+      prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]
+    );
+  }
+
+  function toggleBulkSelectAll() {
+    if (allBulkSelected) {
+      setBulkSelectedIds([]);
+    } else {
+      setBulkSelectedIds(allBulkIds);
+    }
+  }
+
+  const bulkIsSingle = bulkLeads.length === 1;
+  const bulkModeLabel =
+    bulkMode === "reengage" ? "Re-Engage Email" : "Promotion Email";
+  const bulkTitle = bulkIsSingle ? bulkModeLabel : `Bulk ${bulkModeLabel}`;
+
+  return (
+      header.join(",") +
+      "\n" +
+      rows.map((r) => r.map(escapeCsvCell).join(",")).join("\n")
+    );
+
+  function escapeCsvCell(value: string): string {
+    if (value.includes(",") || value.includes('"') || value.includes("\n")) {
+      return `"${value.replace(/"/g, '""')}"`;
+
+    return value;
+
+  function downloadCsv(filename: string, leads: Lead[]) {
+    const csv = leadsToCsv(leads);
+    const blob = new Blob([csv], { type: "text/csv;charset=utf-8;" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.setAttribute("download", filename);
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    URL.revokeObjectURL(url);
+
+  // Bulk modal helpers (list + selection inside modal)
+  const bulkLeads =
+    bulkMode === "none"
+      ? []
+      : analytics.leads.filter((l) => bulkTargetIds.includes(l.id));
+
+  const allBulkIds = bulkLeads.map((l) => l.id);
+  const allBulkSelected =
+    allBulkIds.length > 0 &&
+    allBulkIds.every((id) => bulkSelectedIds.includes(id));
+
+  function toggleBulkLead(id: string) {
+    setBulkSelectedIds((prev) =>
+      prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]
+    );
+
+  function toggleBulkSelectAll() {
+    if (allBulkSelected) {
+      setBulkSelectedIds([]);
+    } else {
+      setBulkSelectedIds(allBulkIds);
+
+  const bulkIsSingle = bulkLeads.length === 1;
+  const bulkModeLabel =
+    bulkMode === "reengage" ? "Re-Engage Email" : "Promotion Email";
+  const bulkTitle = bulkIsSingle ? bulkModeLabel : `Bulk ${bulkModeLabel}`;
+
+  return (
+    <div className="p-6 space-y-8 text-slate-100 bg-slate-950 min-h-screen">
+      {/* Header */}
+      <header className="flex flex-col gap-3 md:flex-row md:items-end md:justify-between">
+        <div>
+          <h1 className="text-3xl font-semibold tracking-tight">
+            Infinity AI Workforce — Analytics
+          </h1>
+          <p className="text-slate-400 text-sm mt-1">
+            Real-time intelligence on calls, emails, and lead quality so you
+            know exactly who to call next.
+          </p>
+          {importStatus && (
+            <p className="text-[11px] text-emerald-400 mt-1">
+              {importStatus}
+            </p>
+          )}
+          <div className="mt-3 flex flex-col gap-1 text-[11px] max-w-md">
+            <div className="flex flex-wrap gap-2 items-center">
+              <input
+                type="text"
+                value={reportEmails}
+                onChange={(e) => setReportEmails(e.target.value)}
+                placeholder="Daily report emails (comma-separated)"
+                className="px-2 py-1 rounded-lg bg-slate-950 border border-slate-700 text-slate-100 text-xs min-w-[220px]"
+              />
+              <button
+                type="button"
+                onClick={handleSendDailyReport}
+                disabled={sendingReport}
+                className="px-3 py-1.5 text-[11px] rounded-full border border-emerald-500/70 bg-slate-900 hover:bg-slate-800 disabled:opacity-50"
+              >
+                {sendingReport ? "Sending Report..." : "Send Today's Report"}
+              </button>
+            </div>
+            {reportStatus && (
+              <span className="text-[10px] text-emerald-400">
+                {reportStatus}
+              </span>
+            )}
+          </div>
+        </div>
+
+        <div className="flex flex-wrap gap-2 items-center">
+          {/* Import CSV + Help */}
+          <div className="flex items-center gap-2">
+            <label className="px-3 py-1.5 text-xs rounded-full border border-emerald-500/70 bg-slate-900 hover:bg-slate-800 cursor-pointer inline-flex items-center gap-1 shadow-[0_0_20px_rgba(16,185,129,0.25)]">
+              <span>{importing ? "Importing..." : "Import Leads (CSV)"}</span>
+              <input
+                type="file"
+                accept=".csv"
+                className="hidden"
+                onChange={handleCsvFileChange}
+                disabled={importing}
+              />
+            </label>
+
+            <button
+              type="button"
+              onClick={() => setShowHelp(true)}
+              className="px-3 py-1.5 text-[11px] rounded-full border border-slate-700 bg-slate-900 hover:bg-slate-800 inline-flex items-center gap-1 text-slate-200 shadow-[0_0_18px_rgba(148,163,184,0.25)]"
+            >
+              <span className="inline-flex h-4 w-4 items-center justify-center rounded-full border border-slate-500 text-[10px] mr-0.5">
+                ?
+              </span>
+              Import Help
+            </button>
+          </div>
+
+          {/* Export buttons */}
+          <button
+            type="button"
+            onClick={() => downloadCsv("workforce-leads-all.csv", analytics.leads)}
+            className="px-3 py-1.5 text-xs rounded-full border border-slate-700 bg-slate-900 hover:bg-slate-800"
+          >
+            Export CSV (All Leads)
+          </button>
+
+          <button
+            type="button"
+            onClick={() => downloadCsv("workforce-leads-hot-ready.csv", [...hotLeads, ...readyLeads])}
+            className="px-3 py-1.5 text-xs rounded-full border border-slate-700 bg-slate-900 hover:bg-slate-800"
+          >
+            Export Hot / Ready
+          </button>
+
+          <button
+            type="button"
+            onClick={() => downloadCsv("workforce-leads-filtered.csv", filteredLeads)}
+            className="px-3 py-1.5 text-xs rounded-full border border-slate-700 bg-slate-900 hover:bg-slate-800"
+          >
+            Export Filtered
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setShowFeedbackModal(true)}
+            className="px-3 py-1.5 text-xs rounded-full border border-emerald-500/80 bg-slate-900 hover:bg-slate-800 shadow-[0_0_20px_rgba(16,185,129,0.35)]"
+          >
+            Send Beta Feedback
+          </button>
+        </div>
+      </header>
+            <MetricRow label="Lead → Warm" value={warmConversion} suffix="%" />
+            <MetricRow
+              label="Lead → Hot / Ready"
+              value={hotConversion}
+              suffix="%"
+            />
+            <MetricRow
+              label="Average Lead Score"
+              value={Math.round(avgScore)}
+              suffix="/ 100"
+            />
+          </div>
+          <p className="text-[10px] text-slate-500 mt-3">
+            Deeper metrics like call duration and response time can be layered
+            in as we track more fields in the pipeline.
+          </p>
+        </div>
+      </section>
+
+      {/* 3. Funnel + 6. Sources + 4. AI Insights */}
+      <section className="grid grid-cols-1 xl:grid-cols-3 gap-6">
+        <div className="bg-slate-900/60 border border-slate-800 rounded-2xl p-4 shadow-xl">
+          <h2 className="text-sm font-semibold mb-2 text-slate-200">
+            Lead Funnel Overview
+          </h2>
+          <p className="text-xs text-slate-400 mb-3">
+            Visual snapshot of where your leads sit in the pipeline.
+          </p>
+          <FunnelBar
+            label="Cold"
+            value={statusCounts.cold}
+            total={totalLeads}
+            colorClass="bg-slate-600"
+          />
+          <FunnelBar
+            label="Warm"
+            value={statusCounts.warm}
+            total={totalLeads}
+            colorClass="bg-amber-500"
+          />
+          <FunnelBar
+            label="Hot"
+            value={statusCounts.hot}
+            total={totalLeads}
+            colorClass="bg-orange-500"
+          />
+          <FunnelBar
+            label="Ready-To-Buy"
+            value={statusCounts.readyToBuy}
+            total={totalLeads}
+            colorClass="bg-emerald-500"
+          />
+        </div>
+
+        <div className="bg-slate-900/60 border border-slate-800 rounded-2xl p-4 shadow-xl">
+          <h2 className="text-sm font-semibold mb-2 text-slate-200">
+            Lead Source Performance
+          </h2>
+          <p className="text-xs text-slate-400 mb-3">
+            Which channels are actually producing leads.
+          </p>
+          {Object.keys(sourceCounts).length === 0 ? (
+            <p className="text-xs text-slate-400">
+              No source data yet. Once leads start flowing, you&apos;ll see
+              performance by channel here.
+            </p>
+          ) : (
+            <div className="space-y-2">
+              {Object.entries(sourceCounts).map(([src, count]) => (
+                <SourceBar
+                  key={src}
+                  label={src.replace(/-/g, " ")}
+                  value={count}
+                  total={totalLeads}
+                />
+              ))}
+            </div>
+          )}
+        </div>
+
+        <div className="bg-slate-900/60 border border-slate-800 rounded-2xl p-4 shadow-xl">
+          <h2 className="text-sm font-semibold mb-2 text-slate-200">
+            AI Insights & Opportunity Alerts
+          </h2>
+          <div className="whitespace-pre-line text-xs text-slate-200">
+            {insights ||
+              "No insights yet. As calls and emails come in, Workforce will generate daily and weekly insights here."}
+          </div>
+        </div>
+      </section>
+
+      {/* 5. Lead Highlights */}
+      <section className="grid grid-cols-1 xl:grid-cols-3 gap-6">
+        <LeadHighlightList
+          title="🟥 Hot Leads (Top Priority)"
+          description="Leads showing high interest and intent."
+          leads={hotLeads}
+          onViewTranscript={(lead) => openTranscript(lead)}
+          onAiEmail={(lead) => openSingleAction(lead, "email")}
+          onAiCall={(lead) => openSingleAction(lead, "call")}
+        />
+        <LeadHighlightList
+          title="🟧 Warm Leads (Needs Nurture)"
+          description="Interested but not fully committed yet."
+          leads={warmLeads}
+          onViewTranscript={(lead) => openTranscript(lead)}
+          onAiEmail={(lead) => openSingleAction(lead, "email")}
+          onAiCall={(lead) => openSingleAction(lead, "call")}
+        />
+        <LeadHighlightList
+          title="🟩 Ready-To-Purchase (Immediate Opportunity)"
+          description="These are closest to closing — follow up ASAP."
+          leads={readyLeads}
+          onViewTranscript={(lead) => openTranscript(lead)}
+          onAiEmail={(lead) => openSingleAction(lead, "email")}
+          onAiCall={(lead) => openSingleAction(lead, "call")}
+        />
+      </section>
+
+      {/* 8. Suggested Follow-Ups */}
+      <section className="bg-slate-900/60 border border-slate-800 rounded-2xl p-4 shadow-xl">
+        <h2 className="text-lg font-semibold mb-2">
+          Suggested Follow-Ups (AI)
+        </h2>
+        <p className="text-xs text-slate-400 mb-4">
+          Workforce picks a short list of leads to call, email, or re-engage
+          based on score, status, and recent activity.
+        </p>
+        <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+          <FollowupColumn
+            title="📞 Call"
+            items={followups?.call ?? []}
+            mode="call"
+            onCall={handleCallLead}
+            callStatus={callStatus}
+          />
+          <FollowupColumn
+            title="✉️ Email"
+            items={followups?.email ?? []}
+            mode="email"
+            onSendEmail={(id) => handleSendFollowupEmail(id, "email")}
+            emailStatus={emailStatus}
+          />
+          <FollowupColumn
+            title="🔁 Re-Engage"
+            items={followups?.reengage ?? []}
+            mode="reengage"
+            showBulk={true}
+            onBulkClick={() =>
+              openBulkMode(
+                "reengage",
+                (followups?.reengage ?? [])
+                  .filter((i) => !!i.email)
+                  .map((i) => i.leadId)
+              )
+            }
+          />
+        </div>
+      </section>
+
+      {/* 🔥 Pending Replies (AI Drafts Waiting for Approval) */}
+      <PendingRepliesSection />
+
+      {/* 9. Search + Filters + bulk + AI Email/Call + Edit/Delete */}
+      <section className="bg-slate-900/60 border border-slate-800 rounded-2xl p-4 shadow-xl">
+        <div className="flex flex-col gap-3 md:flex-row md:items-end md:justify-between mb-4">
+          <div>
+            <h2 className="text-lg font-semibold">Lead Search & Filters</h2>
+            <p className="text-xs text-slate-400">
+              Slice and dice the lead list by name, email, status, and score.
+            </p>
+            {selectedLeadIds.length > 0 && (
+              <p className="text-[11px] text-emerald-400 mt-1">
+                {selectedLeadIds.length} lead(s) selected for bulk actions.
+              </p>
+            )}
+          </div>
+          <div className="flex flex-col gap-2 items-start md:items-end">
+            <div className="flex flex-wrap gap-2 text-xs">
+              <input
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+                placeholder="Search name, email, source..."
+                className="px-2 py-1 rounded-lg bg-slate-950 border border-slate-700 text-slate-100 outline-none text-xs"
+              />
+              <select
+                value={statusFilter}
+                onChange={(e) => setStatusFilter(e.target.value as any)}
+                className="px-2 py-1 rounded-lg bg-slate-950 border border-slate-700 text-slate-100 text-xs"
+              >
+                <option value="all">All statuses</option>
+                <option value="cold">Cold</option>
+                <option value="warm">Warm</option>
+                <option value="hot">Hot</option>
+                <option value="readyToBuy">Ready-To-Buy</option>
+              </select>
+              <div className="flex items-center gap-1">
+                <span className="text-slate-400">Min Score</span>
+                <input
+                  type="number"
+                  min={0}
+                  max={100}
+                  value={minScore}
+                  onChange={(e) => setMinScore(Number(e.target.value) || 0)}
+                  className="w-16 px-2 py-1 rounded-lg bg-slate-950 border border-slate-700 text-slate-100 text-xs"
+                />
+              </div>
+            </div>
+
+            {/* Bulk controls + send-to-all */}
+            <div className="flex flex-wrap gap-2 text-[11px]">
+              <button
+                type="button"
+                onClick={selectAllFiltered}
+                className="px-2 py-1 rounded-full border border-slate-700 bg-slate-900 hover:bg-slate-800"
+                disabled={!filteredLeads.length}
+              >
+                Select All Filtered
+              </button>
+              <button
+                type="button"
+                onClick={clearSelection}
+                className="px-2 py-1 rounded-full border border-slate-700 bg-slate-900 hover:bg-slate-800 disabled:opacity-40"
+                disabled={!selectedLeadIds.length}
+              >
+                Clear Selection
+              </button>
+              <button
+                type="button"
+                onClick={() => openBulkMode("reengage")}
+                className="px-2 py-1 rounded-full border border-emerald-500/70 bg-slate-900 hover:bg-slate-800 disabled:opacity-40"
+                disabled={!selectedLeadIds.length}
+              >
+                Bulk Re-Engage Email
+              </button>
+              <button
+                type="button"
+                onClick={() => openBulkMode("promo")}
+                className="px-2 py-1 rounded-full border border-sky-500/70 bg-slate-900 hover:bg-slate-800 disabled:opacity-40"
+                disabled={!selectedLeadIds.length}
+              >
+                Bulk Promotion Email
+              </button>
+              <button
+                type="button"
+                onClick={() =>
+                  openBulkMode(
+                    "promo",
+                    analytics.leads.map((l) => l.id)
+                  )
+
+                className="px-2 py-1 rounded-full border border-sky-500/70 bg-slate-900 hover:bg-slate-800"
+                disabled={!analytics.leads.length}
+              >
+                Send Bulk Email to All Leads
+              </button>
+            </div>
+          </div>
+        </div>
+
+        <div className="max-h-96 overflow-auto pr-2 space-y-2 text-xs">
+          {filteredLeads.length === 0 && (
+            <p className="text-slate-400">No leads match your filters yet.</p>
+          )}
+          {filteredLeads.map((lead) => (
+            <div
+              key={lead.id}
+              className="border border-slate-800 rounded-xl p-3 bg-slate-950/60 flex flex-col gap-1"
+            >
+              <div className="flex justify-between items-start gap-2">
+                <div className="flex-1">
+                  <div className="flex justify-between">
+                    <span className="font-medium">
+                      {lead.name || lead.email || "Unnamed Lead"}
+                    </span>
+                    <span className="text-slate-400">
+                      Score: {lead.leadScore ?? 0}
+                    </span>
+                  </div>
+                  <div className="text-slate-400">
+                    {lead.email && <span>{lead.email}</span>}
+                    {lead.phone && <span> · {lead.phone}</span>}
+                  </div>
+                  <div className="text-slate-500">
+                    Status: {lead.leadStatus ?? "cold"}
+                    {lead.smsOptOut && (
+                      <span className="ml-2 px-2 py-0.5 text-[10px] rounded-full bg-rose-700 text-white">
+                        Opted Out
+                      </span>
+                    )} · Source:{" "}
+                    {lead.source ?? "unknown"} · Last:{" "}
+                    {lead.lastContactType ?? "unknown"}
+                  </div>
+                </div>
+                <div className="flex flex-col items-end gap-1">
+                  <input
+                    type="checkbox"
+                    className="h-4 w-4"
+                    checked={isLeadSelected(lead.id)}
+                    onChange={() => toggleLeadSelected(lead.id)}
+                  />
+                  <span className="text-[10px] text-slate-500">Select</span>
+                </div>
+              </div>
+
+              {/* Per-lead actions: Edit, Delete, AI Email, AI Call */}
+              <div className="flex flex-wrap gap-2 mt-2 text-[11px]">
+                <button
+                  type="button"
+                  onClick={() => openEditLead(lead)}
+                  className="px-2 py-0.5 rounded-full border border-slate-700 bg-slate-900 hover:bg-slate-800"
+                >
+                  Edit Lead
+                </button>
+                <button
+                  type="button"
+                  onClick={() => openDeleteLead(lead)}
+                  className="px-2 py-0.5 rounded-full border border-rose-600/70 bg-slate-900 hover:bg-rose-900/40 text-rose-200"
+                >
+                  Delete Lead
+                </button>
+                {lead.email && (
+                  <button
+                    type="button"
+                    onClick={() => openSingleAction(lead, "email")}
+                    className="px-2 py-0.5 rounded-full border border-sky-500/70 bg-slate-900 hover:bg-sky-900/40 text-sky-200"
+                  >
+                    AI Email
+                  </button>
+                )}
+                {lead.phone && (
+                  <button
+                    type="button"
+                    onClick={() => openSingleAction(lead, "call")}
+                    className="px-2 py-0.5 rounded-full border border-emerald-500/70 bg-slate-900 hover:bg-emerald-900/40 text-emerald-200"
+                  >
+                    AI Call
+                  </button>
+                )}
+                {lead.phone && callStatus[lead.id] === "called" && (
+                  <span className="text-emerald-400 text-[11px] ml-1">Call Sent</span>
+                )}
+                {lead.phone && (
+                  <button
+                    type="button"
+                    disabled={lead.smsOptOut} onClick={() => !lead.smsOptOut && handleSendSms(lead.phone!)}
+                    className="px-2 py-0.5 rounded-full border border-amber-500/70 bg-slate-900 hover:bg-amber-900/40 text-amber-200"
+                  >
+                    Send SMS
+                  </button>
+                )}
+              </div>
+            </div>
+          ))}
+        </div>
+      </section>
+
+      {/* 📘 Import Help Modal */}
+      {showHelp && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/80 backdrop-blur-sm overflow-y-auto">
+          <div className="relative w-full max-w-3xl max-h-[80vh] rounded-3xl border border-slate-700 bg-gradient-to-b from-slate-900/90 via-slate-950 to-slate-950 shadow-[0_0_40px_rgba(15,23,42,0.9)] overflow-y-auto">
+            <div className="flex items-center justify-between px-5 py-3 border-b border-slate-800 bg-slate-950/70">
+              <div>
+                <p className="text-xs uppercase tracking-[0.18em] text-emerald-400">
+                  Import Assistant
+                </p>
+                <h3 className="text-sm font-semibold text-slate-50">
+                  How to Export Contacts & Import Leads into Workforce
+                </h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowHelp(false)}
+                className="h-7 w-7 rounded-full border border-slate-600 text-slate-300 hover:bg-slate-800 flex items-center justify-center text-xs"
+              >
+                ✕
+              </button>
+            </div>
+
+            <div className="px-5 py-4 text-xs text-slate-200 space-y-4">
+              <p className="text-slate-300">
+                Infinity AI Workforce imports leads from a simple{" "}
+                <span className="font-semibold text-emerald-400">
+                  CSV file
+                </span>
+                . If you use Gmail, Outlook, Yahoo, or Apple, just export your
+                contacts as CSV, then upload that file using{" "}
+                <span className="font-semibold">Import Leads (CSV)</span>.
+              </p>
+
+              {/* Gmail */}
+              <section className="space-y-1">
+                <h4 className="text-[11px] font-semibold text-emerald-300 uppercase tracking-wide">
+                  Gmail / Google Workspace
+                </h4>
+                <ol className="list-decimal list-inside space-y-0.5 text-slate-300">
+                  <li>
+                    Go to{" "}
+                    <span className="font-mono text-[11px]">
+                      contacts.google.com
+                    </span>
+                  </li>
+                  <li>
+                    Select <span className="font-semibold">Contacts</span> or a
+                    label like “Leads”.
+                  </li>
+                  <li>
+                    On the left, click{" "}
+                    <span className="font-semibold">Export</span>.
+                  </li>
+                  <li>
+                    Choose <span className="font-semibold">CSV</span> (Google
+                    CSV or Outlook CSV).
+                  </li>
+                  <li>
+                    Download the file and upload it here with{" "}
+                    <span className="font-semibold">Import Leads (CSV)</span>.
+                  </li>
+                </ol>
+                <p className="text-[11px] text-slate-400">
+                  Tip: Create a label in Google Contacts (e.g. “Sales Leads”),
+                  move only real leads into it, then export just that label.
+                </p>
+              </section>
+
+              {/* Outlook */}
+              <section className="space-y-1">
+                <h4 className="text-[11px] font-semibold text-sky-300 uppercase tracking-wide">
+                  Outlook / Office 365 / Hotmail
+                </h4>
+                <ol className="list-decimal list-inside space-y-0.5 text-slate-300">
+                  <li>
+                    Log into{" "}
+                    <span className="font-semibold">Outlook.com</span>.
+                  </li>
+                  <li>
+                    Open the{" "}
+                    <span className="font-semibold">People</span> / Contacts
+                    view.
+                  </li>
+                  <li>
+                    Click{" "}
+                    <span className="font-semibold">
+                      Manage → Export Contacts
+                    </span>
+                    .
+                  </li>
+                  <li>
+                    Select “All contacts” or the folder that holds your leads.
+                  </li>
+                  <li>
+                    Download the{" "}
+                    <span className="font-semibold">CSV</span> file and upload
+                    it here.
+                  </li>
+                </ol>
+              </section>
+
+              {/* Yahoo */}
+              <section className="space-y-1">
+                <h4 className="text-[11px] font-semibold text-violet-300 uppercase tracking-wide">
+                  Yahoo Mail
+                </h4>
+                <ol className="list-decimal list-inside space-y-0.5 text-slate-300">
+                  <li>
+                    Open <span className="font-semibold">Yahoo Mail</span>.
+                  </li>
+                  <li>
+                    Go to <span className="font-semibold">Contacts</span>.
+                  </li>
+                  <li>
+                    Click{" "}
+                    <span className="font-semibold">
+                      More / Actions → Export
+                    </span>
+                    .
+                  </li>
+                  <li>
+                    Choose <span className="font-semibold">CSV</span>,
+                    download, and upload here.
+                  </li>
+                </ol>
+              </section>
+
+              {/* Apple / iCloud */}
+              <section className="space-y-1">
+                <h4 className="text-[11px] font-semibold text-slate-200 uppercase tracking-wide">
+                  Apple / iCloud Contacts
+                </h4>
+                <ol className="list-decimal list-inside space-y-0.5 text-slate-300">
+                  <li>
+                    Go to{" "}
+                    <span className="font-semibold">
+                      iCloud.com → Contacts
+                    </span>{" "}
+                    (or Contacts app on Mac).
+                  </li>
+                  <li>
+                    Select <span className="font-semibold">All Contacts</span>.
+                  </li>
+                  <li>
+                    Choose{" "}
+                    <span className="font-semibold">Export vCard</span>.
+                  </li>
+                  <li>
+                    Import that vCard into Google Contacts or a converter, then
+                    export as <span className="font-semibold">CSV</span>.
+                  </li>
+                  <li>Upload that CSV file into Workforce.</li>
+                </ol>
+              </section>
+
+              {/* Only in inbox */}
+              <section className="space-y-1">
+                <h4 className="text-[11px] font-semibold text-amber-300 uppercase tracking-wide">
+                  If Your Leads Are Only in Your Inbox
+                </h4>
+                <p className="text-slate-300">
+                  If you&apos;ve never saved contacts and everything lives in
+                  your inbox, you have a few options:
+                </p>
+                <ul className="list-disc list-inside space-y-0.5 text-slate-300">
+                  <li>
+                    <span className="font-semibold">Fast option:</span> open key
+                    emails, click the sender, choose{" "}
+                    <span className="font-semibold">“Add to Contacts”</span>.
+                    Then export Contacts as CSV.
+                  </li>
+                  <li>
+                    <span className="font-semibold">Gmail only:</span> use{" "}
+                    <span className="font-semibold">
+                      “Frequently contacted”
+                    </span>{" "}
+                    in Google Contacts and export those.
+                  </li>
+                  <li>
+                    <span className="font-semibold">Spreadsheet:</span> create a
+                    sheet with columns{" "}
+                    <span className="font-mono text-[11px]">
+                      name, email, phone, source
+                    </span>
+                    , then save as CSV and upload.
+                  </li>
+                </ul>
+              </section>
+
+              {/* Source tags */}
+              <section className="space-y-1">
+                <h4 className="text-[11px] font-semibold text-emerald-300 uppercase tracking-wide">
+                  Source Tags (Optional but Powerful)
+                </h4>
+                <p className="text-slate-300">
+                  If your CSV includes a{" "}
+                  <span className="font-semibold">source</span> column, Workforce
+                  will use it. Otherwise, we tag imported leads as{" "}
+                  <span className="font-mono text-[11px]">import:csv</span>.
+                </p>
+                <p className="text-[11px] text-slate-400">
+                  Examples:{" "}
+                  <span className="font-mono">
+                    import:gmail, import:outlook, import:trade-show,
+                    import:referrals
+                  </span>
+                  . These drive the “Lead Source Performance” chart.
+                </p>
+              </section>
+
+              <p className="text-[11px] text-slate-400 pt-1 border-t border-slate-800">
+                Once your CSV is ready, just click{" "}
+                <span className="font-semibold">Import Leads (CSV)</span> above.
+                Workforce will upsert your leads, score them, and drop them into
+                Analytics automatically.
+              </p>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Transcript Viewer Modal */}
+      {transcriptLead && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/80 backdrop-blur-sm overflow-y-auto">
+          <div className="w-full max-w-2xl max-h-[80vh] rounded-2xl border border-slate-700 bg-slate-950 shadow-[0_0_40px_rgba(15,23,42,0.9)] p-5 overflow-y-auto space-y-4">
+            <div className="flex items-center justify-between">
+              <div>
+                <p className="text-[11px] uppercase tracking-[0.18em] text-sky-400">
+                  Call Transcript
+                </p>
+                <h3 className="text-sm font-semibold text-slate-100">
+                  {transcriptLead.name || transcriptLead.email || "Lead Transcript"}
+                </h3>
+              </div>
+              <button
+                type="button"
+                onClick={closeTranscriptModal}
+                className="h-7 w-7 rounded-full border border-slate-600 text-slate-300 hover:bg-slate-800 flex items-center justify-center text-xs"
+              >
+                ✕
+              </button>
+            </div>
+
+            {transcriptLead.phone && (
+              <p className="text-[11px] text-slate-400">
+                Phone: {transcriptLead.phone}
+              </p>
+            )}
+
+            <div className="border border-slate-800 rounded-xl bg-slate-950/70 p-3 text-xs text-slate-100 whitespace-pre-wrap font-mono max-h-[55vh] overflow-auto">
+              {transcriptLoading
+                ? "Loading transcript..."
+                : transcriptText || "No transcript available."}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Beta Feedback Modal */}
+      {showFeedbackModal && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/80 backdrop-blur-sm overflow-y-auto">
+          <div className="w-full max-w-lg max-h-[80vh] rounded-2xl border border-slate-700 bg-slate-950 shadow-[0_0_40px_rgba(15,23,42,0.9)] p-5 overflow-y-auto space-y-4">
+            <div className="flex items-center justify-between">
+              <div>
+                <p className="text-[11px] uppercase tracking-[0.18em] text-emerald-400">
+                  Beta Feedback
+                </p>
+                <h3 className="text-sm font-semibold text-slate-100">
+                  Help Us Improve Infinity AI Workforce
+                </h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowFeedbackModal(false)}
+                className="h-7 w-7 rounded-full border border-slate-600 text-slate-300 hover:bg-slate-800 flex items-center justify-center text-xs"
+              >
+                ✕
+              </button>
+            </div>
+
+            <p className="text-[11px] text-slate-400">
+              Tell us what you liked, what felt confusing, or what you wish this
+              page could do for you. Your feedback goes directly to the Infinity
+              AI team.
+            </p>
+
+            <div className="space-y-3 text-xs">
+              <div className="flex flex-col gap-1">
+                <label className="text-slate-300">Your Feedback</label>
+                <textarea
+                  className="px-2 py-1 rounded-lg bg-slate-900 border border-slate-700 text-slate-100 min-h-[120px]"
+                  value={feedbackText}
+                  onChange={(e) => setFeedbackText(e.target.value)}
+                  placeholder="Example: I love seeing hot leads here, but I would like a one-click call summary and a way to tag leads who already bought..."
+                />
+              </div>
+              <div className="flex flex-col gap-1">
+                <label className="text-slate-300">
+                  Your Email (optional, if you want a follow-up)
+                </label>
+                <input
+                  className="px-2 py-1 rounded-lg bg-slate-900 border border-slate-700 text-slate-100"
+                  value={feedbackContact}
+                  onChange={(e) => setFeedbackContact(e.target.value)}
+                  placeholder="you@example.com"
+                />
+              </div>
+            </div>
+
+            <div className="flex justify-end gap-2 pt-2">
+              <button
+                type="button"
+                onClick={() => setShowFeedbackModal(false)}
+                className="px-3 py-1.5 rounded-full border border-slate-600 bg-slate-900 hover:bg-slate-800 text-xs"
+                disabled={feedbackSending}
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={handleSubmitFeedback}
+                className="px-3 py-1.5 rounded-full bg-emerald-600 hover:bg-emerald-700 text-xs text-white disabled:opacity-50"
+                disabled={feedbackSending}
+              >
+                {feedbackSending ? "Sending..." : "Send Feedback"}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Delete confirmation modal */}
+      {deleteLeadId && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/80 backdrop-blur-sm">
+          <div className="w-full max-w-md rounded-2xl border border-rose-700/70 bg-slate-950 shadow-[0_0_40px_rgba(127,29,29,0.8)] p-5 space-y-4">
+            <h3 className="text-sm font-semibold text-rose-200">
+              Delete Lead & Related Data?
+            </h3>
+            <p className="text-xs text-slate-200">
+              You&apos;re about to permanently delete{" "}
+              <span className="font-semibold">{deleteLeadName}</span> from
+              Infinity AI Workforce.
+            </p>
+            <p className="text-[11px] text-rose-200">
+              This action may remove this lead&apos;s{" "}
+              <span className="font-semibold">
+                call logs, transcripts, emails, and analytics
+              </span>{" "}
+              across other Workforce dashboards. This cannot be undone.
+            </p>
+            <p className="text-[11px] text-slate-400">
+              If you just want to stop contacting this lead, consider changing
+              their status to &quot;cold&quot; instead of deleting.
+            </p>
+            <div className="flex justify-end gap-2 pt-2">
+              <button
+                type="button"
+                onClick={closeDeleteModal}
+                className="px-3 py-1.5 rounded-full border border-slate-600 bg-slate-900 hover:bg-slate-800 text-xs"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={handleConfirmDeleteLead}
+                className="px-3 py-1.5 rounded-full bg-rose-600 hover:bg-rose-700 text-xs text-white"
+              >
+                Yes, Delete Lead
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Edit Lead modal */}
+      {showEditModal && editLead && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/80 backdrop-blur-sm overflow-y-auto">
+          <div className="w-full max-w-lg max-h-[80vh] rounded-2xl border border-slate-700 bg-slate-950 shadow-[0_0_40px_rgba(15,23,42,0.9)] p-5 overflow-y-auto space-y-4">
+            <div className="flex items-center justify-between">
+              <h3 className="text-sm font-semibold text-slate-100">
+                Edit Lead
+              </h3>
+              <button
+                type="button"
+                onClick={closeEditModal}
+                className="h-7 w-7 rounded-full border border-slate-600 text-slate-300 hover:bg-slate-800 flex items-center justify-center text-xs"
+              >
+                ✕
+              </button>
+            </div>
+            <p className="text-[11px] text-slate-400">
+              Update basic lead information here without leaving the Analytics
+              dashboard. Changes will flow into scoring and follow-up logic.
+            </p>
+
+            <div className="space-y-3 text-xs">
+              <div className="flex flex-col gap-1">
+                <label className="text-slate-300">Name</label>
+                <input
+                  className="px-2 py-1 rounded-lg bg-slate-900 border border-slate-700 text-slate-100"
+                  value={editLead.name ?? ""}
+                  onChange={(e) =>
+                    setEditLead({ ...editLead, name: e.target.value || null })
+
+                />
+              </div>
+              <div className="flex flex-col gap-1">
+                <label className="text-slate-300">Email</label>
+                <input
+                  className="px-2 py-1 rounded-lg bg-slate-900 border border-slate-700 text-slate-100"
+                  value={editLead.email ?? ""}
+                  onChange={(e) =>
+                    setEditLead({ ...editLead, email: e.target.value || null })
+
+                />
+              </div>
+              <div className="flex flex-col gap-1">
+                <label className="text-slate-300">Phone</label>
+                <input
+                  className="px-2 py-1 rounded-lg bg-slate-900 border border-slate-700 text-slate-100"
+                  value={editLead.phone ?? ""}
+                  onChange={(e) =>
+                    setEditLead({ ...editLead, phone: e.target.value || null })
+
+                />
+              </div>
+              <div className="flex flex-col gap-1">
+                <label className="text-slate-300">Source</label>
+                <input
+                  className="px-2 py-1 rounded-lg bg-slate-900 border border-slate-700 text-slate-100"
+                  value={editLead.source ?? ""}
+                  onChange={(e) =>
+                    setEditLead({
+                      ...editLead,
+                      source: e.target.value || null,
+                    })
+
+                />
+              </div>
+              <div className="grid grid-cols-2 gap-3">
+                <div className="flex flex-col gap-1">
+                  <label className="text-slate-300">Lead Status</label>
+                  <select
+                    className="px-2 py-1 rounded-lg bg-slate-900 border border-slate-700 text-slate-100"
+                    value={editLead.leadStatus ?? "cold"}
+                    onChange={(e) =>
+                      setEditLead({
+                        ...editLead,
+                        leadStatus: e.target.value || null,
+                      })
+
+                  >
+                    <option value="cold">Cold</option>
+                    <option value="warm">Warm</option>
+                    <option value="hot">Hot</option>
+                    <option value="readyToBuy">Ready-To-Buy</option>
+                  </select>
+                </div>
+                <div className="flex flex-col gap-1">
+                  <label className="text-slate-300">Lead Score (0–100)</label>
+                  <input
+                    type="number"
+                    min={0}
+                    max={100}
+                    className="px-2 py-1 rounded-lg bg-slate-900 border border-slate-700 text-slate-100"
+                    value={editLead.leadScore ?? 0}
+                    onChange={(e) =>
+                      setEditLead({
+                        ...editLead,
+                        leadScore: Number(e.target.value) || 0,
+                      })
+
+                  />
+                </div>
+              </div>
+            </div>
+
+            <div className="flex justify-end gap-2 pt-2">
+              <button
+                type="button"
+                onClick={closeEditModal}
+                className="px-3 py-1.5 rounded-full border border-slate-600 bg-slate-900 hover:bg-slate-800 text-xs"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={handleSaveEditLead}
+                className="px-3 py-1.5 rounded-full bg-emerald-600 hover:bg-emerald-700 text-xs text-white"
+              >
+                Save Changes
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Single-lead AI Email / AI Call modal */}
+      {singleLead && singleMode && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/80 backdrop-blur-sm overflow-y-auto">
+          <div className="w-full max-w-lg max-h-[80vh] rounded-2xl border border-slate-700 bg-slate-950 shadow-[0_0_40px_rgba(15,23,42,0.9)] p-5 overflow-y-auto space-y-4">
+            <div className="flex items-center justify-between">
+              <h3 className="text-sm font-semibold text-slate-100">
+                {singleMode === "email" ? "AI Email" : "AI Call"} —{" "}
+                {singleLead.name || singleLead.email || "Lead"}
+              </h3>
+              <button
+                type="button"
+                onClick={closeSingleModal}
+                className="h-7 w-7 rounded-full border border-slate-600 text-slate-300 hover:bg-slate-800 flex items-center justify-center text-xs"
+              >
+                ✕
+              </button>
+            </div>
+            <p className="text-[11px] text-slate-400">
+              Choose what you want Workforce to do, then give it a short note so
+              the AI understands the context.
+            </p>
+
+            <div className="border border-slate-800 rounded-xl p-3 bg-slate-950/70 text-xs space-y-1">
+              <div className="text-slate-100">
+                {singleLead.name || singleLead.email || "Unnamed Lead"}
+              </div>
+              {singleLead.email && (
+                <div className="text-[11px] text-slate-400">
+                  Email: {singleLead.email}
+                </div>
+              )}
+              {singleLead.phone && (
+                <div className="text-[11px] text-slate-400">
+                  Phone: {singleLead.phone}
+                </div>
+              )}
+            </div>
+
+            <div className="space-y-3 text-xs">
+              <div className="flex flex-col gap-1">
+                <label className="text-slate-300">
+                  {singleMode === "email"
+                    ? "What kind of email is this?"
+                    : "What kind of call is this?"}
+                </label>
+                <select
+                  className="px-2 py-1 rounded-lg bg-slate-900 border border-slate-700 text-slate-100"
+                  value={singleTemplate}
+                  onChange={(e) => setSingleTemplate(e.target.value as any)}
+                >
+                  {singleMode === "email" ? (
+                    <>
+                      <option value="checkin">Check-in / Touch Base</option>
+                      <option value="offer">Special Offer</option>
+                      <option value="update">
+                        Update / What&apos;s New With Us
+                      </option>
+                    </>
+                  ) : (
+                    <>
+                      <option value="schedule">
+                        Schedule / Confirm Appointment
+                      </option>
+                      <option value="checkin">Quick Check-In</option>
+                      <option value="update">
+                        Share Update / Next Steps
+                      </option>
+                    </>
+                  )}
+                </select>
+              </div>
+              <div className="flex flex-col gap-1">
+                <label className="text-slate-300">
+                  Action Note (what do you want the AI to do?)
+                </label>
+                <textarea
+                  className="px-2 py-1 rounded-lg bg-slate-900 border border-slate-700 text-slate-100 min-h-[80px]"
+                  value={singleInstructions}
+                  onChange={(e) => setSingleInstructions(e.target.value)}
+                  placeholder={
+                    singleMode === "email"
+                      ? "Example: Send a friendly check-in about their interest in Infinity AI Workforce and ask if they’re ready to schedule a quick call."
+                      : "Example: Call to reschedule tomorrow’s appointment and confirm a time that works better for them."
+
+                />
+              </div>
+            </div>
+
+            <div className="flex justify-end gap-2 pt-2">
+              <button
+                type="button"
+                onClick={closeSingleModal}
+                className="px-3 py-1.5 rounded-full border border-slate-600 bg-slate-900 hover:bg-slate-800 text-xs"
+                disabled={singleProcessing}
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={handleSingleConfirm}
+                className="px-3 py-1.5 rounded-full bg-emerald-600 hover:bg-emerald-700 text-xs text-white disabled:opacity-50"
+                disabled={singleProcessing}
+              >
+                {singleProcessing
+                  ? "Working..."
+                  : singleMode === "email"
+                  ? "Continue to Email"
+                  : "Confirm Call Intent"}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Bulk email modal (Re-Engage or Promotion, single or multi) */}
+      {bulkMode !== "none" && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/80 backdrop-blur-sm overflow-y-auto">
+          <div className="w-full max-w-lg max-h-[80vh] rounded-2xl border border-slate-700 bg-slate-950 shadow-[0_0_40px_rgba(15,23,42,0.9)] p-5 overflow-y-auto space-y-4">
+            <div className="flex items-center justify-between">
+              <h3 className="text-sm font-semibold text-slate-100">
+                {bulkTitle}
+              </h3>
+              <button
+                type="button"
+                onClick={closeBulkModal}
+                className="h-7 w-7 rounded-full border border-slate-600 text-slate-300 hover:bg-slate-800 flex items-center justify-center text-xs"
+              >
+                ✕
+              </button>
+            </div>
+            <p className="text-[11px] text-slate-400">
+              You&apos;re emailing{" "}
+              <span className="font-semibold text-emerald-300">
+                {bulkLeads.length} lead(s)
+              </span>{" "}
+              from your selection. Adjust recipients, generate AI copy, or write
+              your own message before sending.
+            </p>
+
+            {/* Recipients with checkboxes + Select All */}
+            <div className="border border-slate-800 rounded-xl p-3 bg-slate-950/70 text-xs space-y-2 max-h-40 overflow-auto">
+              <div className="flex items-center justify-between mb-1">
+                <span className="font-semibold text-slate-200">
+                  Recipients
+                </span>
+                <label className="flex items-center gap-1 text-[11px] text-slate-300 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={allBulkSelected}
+                    onChange={toggleBulkSelectAll}
+                    className="h-3 w-3"
+                  />
+                  <span>Select All</span>
+                </label>
+              </div>
+              {bulkLeads.length === 0 && (
+                <p className="text-[11px] text-slate-500">
+                  No recipients available.
+                </p>
+              )}
+              {bulkLeads.map((lead) => (
+                <label
+                  key={lead.id}
+                  className="flex items-center justify-between gap-2 cursor-pointer"
+                >
+                  <div className="flex flex-col">
+                    <span className="text-slate-100">
+                      {lead.name || lead.email || "Unnamed Lead"}
+                    </span>
+                    <span className="text-[11px] text-slate-400">
+                      {lead.email || "No email on file"}
+                    </span>
+                  </div>
+                  <input
+                    type="checkbox"
+                    className="h-3 w-3"
+                    checked={bulkSelectedIds.includes(lead.id)}
+                    onChange={() => toggleBulkLead(lead.id)}
+                  />
+                </label>
+              ))}
+            </div>
+
+            {/* AI template + note + generate button */}
+            <div className="space-y-3 text-xs">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div className="flex flex-col gap-1">
+                  <label className="text-slate-300">AI Template</label>
+                  <select
+                    className="px-2 py-1 rounded-lg bg-slate-900 border border-slate-700 text-slate-100"
+                    value={bulkTemplate}
+                    onChange={(e) => setBulkTemplate(e.target.value as any)}
+                  >
+                    <option value="checkin">Check-in / Touch Base</option>
+                    <option value="offer">Special Offer / Promo</option>
+                    <option value="update">
+                      Update / What&apos;s New With Us
+                    </option>
+                  </select>
+                </div>
+                <div className="flex flex-col gap-1">
+                  <label className="text-slate-300">
+                    Extra Guidance for AI (optional)
+                  </label>
+                  <input
+                    className="px-2 py-1 rounded-lg bg-slate-900 border border-slate-700 text-slate-100"
+                    value={bulkPromptNote}
+                    onChange={(e) => setBulkPromptNote(e.target.value)}
+                    placeholder="Ex: Mention our holiday discount, keep it casual..."
+                  />
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={handleGenerateBulkEmail}
+                className="px-3 py-1.5 rounded-full bg-emerald-600 hover:bg-emerald-700 text-xs text-white disabled:opacity-50"
+                disabled={bulkGenerating || !bulkSelectedIds.length}
+              >
+                {bulkGenerating ? "Generating with AI..." : "Generate with AI"}
+              </button>
+              <p className="text-[10px] text-slate-500">
+                Or skip AI and simply type or paste your own email below.
+              </p>
+            </div>
+
+            {/* Subject + Body */}
+            <div className="space-y-3 text-xs">
+              <div className="flex flex-col gap-1">
+                <label className="text-slate-300">Subject</label>
+                <input
+                  className="px-2 py-1 rounded-lg bg-slate-900 border border-slate-700 text-slate-100"
+                  value={bulkSubject}
+                  onChange={(e) => setBulkSubject(e.target.value)}
+                  placeholder={
+                    bulkMode === "reengage"
+                      ? "Quick check-in from Infinity AI Workforce"
+                      : "Special offer just for you"
+
+                />
+              </div>
+              <div className="flex flex-col gap-1">
+                <label className="text-slate-300">
+                  Email Body (AI-generated or your own)
+                </label>
+                <textarea
+                  className="px-2 py-1 rounded-lg bg-slate-900 border border-slate-700 text-slate-100 min-h-[160px]"
+                  value={bulkBody}
+                  onChange={(e) => setBulkBody(e.target.value)}
+                  placeholder={
+                    bulkMode === "reengage"
+                      ? "Hey {{name}},\n\nJust wanted to check in and see how things are going..."
+                      : "Hey {{name}},\n\nHere’s a special offer we’re sharing with our best leads..."
+
+                />
+                <p className="text-[10px] text-slate-500 mt-1">
+                  You can personalize later so AI can drop in{" "}
+                  <code>{"{{name}}"}</code> or other fields when we wire up the
+                  backend.
+                </p>
+              </div>
+            </div>
+
+            <div className="flex justify-end gap-2 pt-2">
+              <button
+                type="button"
+                onClick={closeBulkModal}
+                className="px-3 py-1.5 rounded-full border border-slate-600 bg-slate-900 hover:bg-slate-800 text-xs"
+                disabled={bulkSending}
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={handleBulkSend}
+                className="px-3 py-1.5 rounded-full bg-emerald-600 hover:bg-emerald-700 text-xs text-white disabled:opacity-50"
+                disabled={bulkSending || !bulkSelectedIds.length}
+              >
+                {bulkSending ? "Sending..." : "Send Email"}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+
+/* === Helpers === */
+
+function KpiCard({
+  label,
+  value,
+  sub,
+}: {
+  label: string;
+  value: number;
+  sub?: string;
+}) {
+  return (
+    <div className="bg-slate-900/70 border border-slate-800 rounded-2xl p-4 shadow-lg flex flex-col gap-1">
+      <span className="text-xs uppercase tracking-wide text-slate-400">
+        {label}
+      </span>
+      <span className="text-2xl font-semibold text-slate-50">
+        {value ?? 0}
+      </span>
+      {sub && <span className="text-[11px] text-slate-500">{sub}</span>}
+    </div>
+  );
+
+function MetricRow({
+  label,
+  value,
+  suffix,
+}: {
+  label: string;
+  value: number;
+  suffix?: string;
+}) {
+  return (
+    <div className="flex justify-between items-center">
+      <span>{label}</span>
+      <span className="text-slate-50 font-semibold">
+        {isNaN(value) ? "-" : value.toFixed(1)}
+        {suffix}
+      </span>
+    </div>
+  );
+
+function FunnelBar({
+  label,
+  value,
+  total,
+  colorClass,
+}: {
+  label: string;
+  value: number;
+  total: number;
+  colorClass: string;
+}) {
+  const pct = total > 0 ? (value / total) * 100 : 0;
+  return (
+    <div className="mb-2">
+      <div className="flex justify-between text-[11px] text-slate-400 mb-1">
+        <span>{label}</span>
+        <span>
+          {value} ({Math.round(pct)}%)
+        </span>
+      </div>
+      <div className="w-full h-2 rounded-full bg-slate-800 overflow-hidden">
+        <div className={`h-2 ${colorClass}`} style={{ width: `${pct}%` }} />
+      </div>
+    </div>
+  );
+
+function SourceBar({
+  label,
+  value,
+  total,
+}: {
+  label: string;
+  value: number;
+  total: number;
+}) {
+  const pct = total > 0 ? (value / total) * 100 : 0;
+  return (
+    <div>
+      <div className="flex justify-between text-[11px] text-slate-400 mb-1">
+        <span className="capitalize">{label}</span>
+        <span>
+          {value} ({Math.round(pct)}%)
+        </span>
+      </div>
+      <div className="w-full h-2 rounded-full bg-slate-800 overflow-hidden">
+        <div className="h-2 bg-sky-500" style={{ width: `${pct}%` }} />
+      </div>
+    </div>
+  );
+
+function ScoreBar({ score }: { score: number }) {
+  const clamped = Math.max(0, Math.min(100, score || 0));
+  return (
+    <div className="w-full h-3 rounded-full bg-slate-800 overflow-hidden">
+      <div
+        className="h-3 bg-gradient-to-r from-amber-400 via-orange-500 to-emerald-500"
+        style={{ width: `${clamped}%` }}
+      />
+    </div>
+  );
+
+function LeadHighlightList({
+  title,
+  description,
+  leads,
+  onViewTranscript,
+  onAiEmail,
+  onAiCall,
+}: {
+  title: string;
+  description: string;
+  leads: Lead[];
+  onViewTranscript?: (lead: Lead) => void;
+  onAiEmail?: (lead: Lead) => void;
+  onAiCall?: (lead: Lead) => void;
+}) {
+  return (
+    <div className="bg-slate-900/60 border border-slate-800 rounded-2xl p-4 shadow-xl">
+      <h3 className="text-lg font-semibold mb-1">{title}</h3>
+      <p className="text-xs text-slate-400 mb-3">{description}</p>
+      {leads.length === 0 && (
+        <p className="text-xs text-slate-500">
+          No leads in this category yet.
+        </p>
+      )}
+      <div className="space-y-2 max-h-80 overflow-auto pr-1 text-xs">
+        {leads.map((lead) => (
+          <div
+            key={lead.id}
+            className="border border-slate-800 rounded-xl p-3 bg-slate-950/60 flex flex-col gap-1"
+          >
+            <div className="flex justify-between">
+              <span className="font-medium">
+                {lead.name || lead.email || "Unnamed Lead"}
+              </span>
+              <span className="text-slate-400">
+                Score: {lead.leadScore ?? 0}
+              </span>
+            </div>
+            <div className="text-slate-400">
+              {lead.email && <span>{lead.email}</span>}
+              {lead.phone && <span> · {lead.phone}</span>}
+            </div>
+            <div className="text-slate-500">
+              Source: {lead.source ?? "unknown"} · Status:{" "}
+              {lead.leadStatus ?? "cold"} · Last:{" "}
+              {lead.lastContactType ?? "unknown"}
+            </div>
+            <div className="flex flex-wrap gap-2 mt-1 text-[11px]">
+              <button
+                className="px-2 py-0.5 rounded-full border border-slate-700 bg-slate-900"
+                onClick={() => onViewTranscript?.(lead)}
+              >
+                View Transcript
+              </button>
+              <button
+                className="px-2 py-0.5 rounded-full border border-slate-700 bg-slate-900"
+                onClick={() => onAiEmail?.(lead)}
+              >
+                Send AI Email
+              </button>
+              <button
+                className="px-2 py-0.5 rounded-full border border-slate-700 bg-slate-900"
+                onClick={() => onAiCall?.(lead)}
+              >
+                Call Now
+              </button>
+            </div>
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+
+function FollowupColumn({
+  title,
+  items,
+  mode,
+  onCall,
+  onSendEmail,
+  showBulk,
+  onBulkClick,
+}: {
+  title: string;
+  items: FollowupItem[];
+  mode?: "call" | "email" | "reengage";
+  onCall?: (leadId: string) => void;
+  onSendEmail?: (leadId: string) => void;
+  showBulk?: boolean;
+  onBulkClick?: () => void;
+}) {
+  return (
+    <div>
+      <div className="flex items-center justify-between mb-2">
+        <h3 className="text-sm font-semibold">{title}</h3>
+        {showBulk && items.length > 0 && onBulkClick && (
+          <button
+            type="button"
+            onClick={onBulkClick}
+            className="px-2 py-0.5 rounded-full border border-emerald-500/70 bg-slate-900 hover:bg-slate-800 text-[10px] text-emerald-200"
+          >
+            Bulk Re-Engage
+          </button>
+        )}
+      </div>
+      {items.length === 0 && (
+        <p className="text-xs text-slate-500">No suggestions yet.</p>
+      )}
+      <div className="space-y-2 text-xs max-h-64 overflow-auto pr-1">
+        {items.map((item) => (
+          <div
+            key={item.leadId + item.reason.slice(0, 10)}
+            className="border border-slate-800 rounded-xl p-3 bg-slate-950/60"
+          >
+            <div className="font-medium mb-1">
+              {item.name || item.email || "Unnamed Lead"}
+            </div>
+            <div className="text-slate-400">
+              {item.email || "No email on file"}
+            </div>
+            <div className="text-slate-500 mt-1 whitespace-pre-line">
+              {item.reason}
+            </div>
+
+            <div className="flex flex-wrap gap-2 mt-2 text-[11px]">
+              {mode === "call" && onCall && (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => onCall(item.leadId)}
+                    className="px-2 py-0.5 rounded-full border border-emerald-600/70 bg-slate-900 hover:bg-emerald-900/30 text-emerald-200"
+                  >
+                    Call with AI
+                  </button>
+                  {callStatus && callStatus[item.leadId] === "called" && (
+                    <span className="ml-1 text-emerald-400 text-[11px]">Call Sent</span>
+                  )}
+                </>
+              )}
+              {mode === "email" && onSendEmail && item.email && (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => onSendEmail(item.leadId)}
+                    className="px-2 py-0.5 rounded-full border border-sky-600/70 bg-slate-900 hover:bg-sky-900/30 text-sky-200"
+                  >
+                    Send Follow-Up Email
+                  </button>
+                  {emailStatus && emailStatus[item.leadId] === "sent" && (
+                    <span className="ml-1 text-emerald-400 text-[11px]">Email Sent</span>
+                  )}
+                </>
+              )}
+              {/* Re-Engage: bulk-only now, no per-lead button here */}
+            </div>
+          </div>
+        ))}
+      </div>
+    </div>
+  );

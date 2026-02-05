@@ -1,0 +1,125 @@
+import { NextResponse } from "next/server";
+import { google } from "googleapis";
+import { getServerSession } from "next-auth";
+import { prisma } from "@/lib/prisma";
+import { authOptions } from "../../../auth/[...nextauth]/route";
+
+function jsonError(message: string, status = 500) {
+  return NextResponse.json({ ok: false, error: message }, { status });
+}
+
+function parseInfinityApptMeta(description: string) {
+  try {
+    const text = (description || "").toString();
+    const start = text.indexOf("---- INFINITY_APPT_META ----");
+    const end = text.indexOf("---- /INFINITY_APPT_META ----");
+    if (start === -1 || end === -1 || end <= start) return null;
+
+    const block = text.slice(start, end).split("\n").map((l) => l.trim());
+    const get = (key: string) => {
+      const line = block.find((l) => l.startsWith(key + "="));
+      return line ? line.slice(key.length + 1).trim() : "";
+    };
+
+function parsePatientFromDescription(description: string) {
+  try {
+    const text = (description || "").toString();
+    const mName = text.match(/\bPatient\s*:\s*([^\n\r]+)/i);
+    const mPhone = text.match(/\bPhone\s*:\s*([0-9\-\+\(\)\s]{7,})/i);
+    const mEmail = text.match(/\bEmail\s*:\s*([^\s\n\r]+)/i);
+
+    const name = mName ? String(mName[1] || "").trim() : "";
+    const phone = mPhone ? String(mPhone[1] || "").replace(/[^0-9]/g, "").trim() : "";
+    const email = mEmail ? String(mEmail[1] || "").trim() : "";
+
+    if (!name && !phone && !email) return null;
+    return { patientName: name, patientPhone: phone, patientEmail: email };
+  } catch {
+    return null;
+  }
+}
+
+    return {
+      patientName: get("patientName"),
+      patientPhone: get("patientPhone"),
+      patientEmail: get("patientEmail"),
+      reason: get("reason"),
+    };
+  } catch {
+    return null;
+  }
+}
+
+export async function GET(req: Request) {
+  try {
+    const session = await getServerSession(authOptions);
+    const userId = (session as any)?.user?.id as string | undefined;
+
+    if (!userId) return jsonError("Not authenticated.", 401);
+
+    const { searchParams } = new URL(req.url);
+    const days = Math.max(1, Math.min(30, Number(searchParams.get("days") || "7")));
+    const max = Math.max(1, Math.min(50, Number(searchParams.get("max") || "25")));
+
+    const conn = await prisma.calendarConnection.findUnique({
+      where: { userId },
+    });
+
+    if (!conn?.accessToken) return jsonError("Calendar not connected for this user.", 401);
+
+    const oauth2 = new google.auth.OAuth2(
+      process.env.GOOGLE_CLIENT_ID,
+      process.env.GOOGLE_CLIENT_SECRET,
+      process.env.GOOGLE_REDIRECT_URI
+    );
+
+    oauth2.setCredentials({
+      access_token: conn.accessToken || undefined,
+      refresh_token: conn.refreshToken || undefined,
+    });
+
+    const calendar = google.calendar({ version: "v3", auth: oauth2 });
+    const calendarId = conn.calendarId || "primary";
+
+    const timeMin = new Date().toISOString();
+    const timeMax = new Date(Date.now() + days * 24 * 60 * 60 * 1000).toISOString();
+
+    const resp = await calendar.events.list({
+      calendarId,
+      timeMin,
+      timeMax,
+      maxResults: max,
+      singleEvents: true,
+      orderBy: "startTime",
+    });
+
+    const items = (resp.data.items || []).map((e) => {
+      const meta = parseInfinityApptMeta(e.description || "");
+      return {
+        id: e.id || "",
+        htmlLink: (e as any).htmlLink || "",
+        title: e.summary || "(No title)",
+        description: e.description || "",
+        location: e.location || "",
+        start: e.start?.dateTime || e.start?.date || "",
+        end: e.end?.dateTime || e.end?.date || "",
+        attendees: (e.attendees || []).map((a) => ({
+          email: a.email || "",
+          displayName: a.displayName || "",
+          responseStatus: a.responseStatus || "",
+        })),
+
+        // parsed patient fields (if meta present)
+        patientName: (meta?.patientName || parsePatientFromDescription(e.description || "")?.patientName || ""),
+        patientPhone: (meta?.patientPhone || parsePatientFromDescription(e.description || "")?.patientPhone || ""),
+        patientEmail: (meta?.patientEmail || parsePatientFromDescription(e.description || "")?.patientEmail || ""),
+        reason: meta?.reason || "",
+      };
+    });
+
+    return NextResponse.json({ ok: true, items, calendarId });
+  } catch (e: any) {
+    console.error("GET /api/workforce/calendar/events failed:", e);
+    return jsonError(e?.message || "Failed to load events.", 500);
+  }
+}

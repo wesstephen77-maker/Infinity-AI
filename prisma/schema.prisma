@@ -1,0 +1,361 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+model User {
+  id        String   @id @default(cuid())
+  name      String? // <- made optional for NextAuth
+  email     String   @unique
+  createdAt DateTime @default(now())
+
+  // For NextAuth / magic link
+  emailVerified DateTime?
+  image         String?
+
+  // Existing relations
+  emails Email[]
+  leads  Lead[]
+
+  // NextAuth relations
+  accounts Account[]
+  sessions Session[]
+
+  // Workforce tier entitlement (Stripe source of truth)
+  workforceEntitlement WorkforceEntitlement?
+
+  // Office (Tier 2) relations
+  officeSetup   OfficeSetup?
+  officeCallLog OfficeCallLog[]
+
+  automationSettings  AutomationSettings?
+  automationEventLogs AutomationEventLog[]
+}
+
+model Lead {
+  smsOptOut Boolean @default(false)
+
+  id        String   @id @default(cuid())
+  name      String   @default("") // default so inbound leads can be created without a name
+  email     String
+  createdAt DateTime @default(now())
+  userId    String?
+  message   String?
+  phone     String?
+  source    String?
+
+  // Existing relation to generic Email model
+  emails Email[]
+
+  // NEW: transcript for calls (optional)
+  transcript String?
+
+  // NEW: scoring + status
+  leadScore  Int    @default(0)
+  leadStatus String @default("cold") // "cold" | "warm" | "hot" | "readyToBuy"
+
+  // NEW: last contact info
+  lastContactAt   DateTime?
+  lastContactType String? // "call" | "email-inbound" | "email-outbound"
+
+  // NEW: relation to LeadEmail (inbound/outbound email history)
+  leadEmails LeadEmail[]
+
+  // NEW: relation to EmailDraft (AI-generated drafts for this lead)
+  drafts EmailDraft[]
+
+  user User? @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, email])
+  @@index([userId])
+  @@index([email])
+  lastSmsInboundAt DateTime?
+  lastSmsInboundBody String?
+}
+
+model Email {
+  id        String   @id @default(cuid())
+  address   String
+  createdAt DateTime @default(now())
+  body      String
+  leadId    String?
+  subject   String
+  userId    String?
+  updatedAt DateTime @default(now()) @updatedAt
+  lead      Lead?    @relation(fields: [leadId], references: [id])
+  user      User?    @relation(fields: [userId], references: [id])
+}
+
+model LeadEmail {
+  id     String @id @default(cuid())
+  leadId String
+  lead   Lead   @relation(fields: [leadId], references: [id], onDelete: Cascade)
+
+  direction   String // "inbound" | "outbound"
+  fromAddress String
+  toAddress   String
+  subject     String?
+  body        String
+
+  intent     String? // "info" | "pricing" | "support" | "readyToBuy" | etc
+  sentiment  String? // "positive" | "neutral" | "negative"
+  provider   String? // "resend" | "mailgun" | etc
+  providerId String? // external message id if you have it
+
+  createdAt DateTime @default(now())
+}
+
+model Payment {
+  id                String   @id @default(cuid())
+  provider          String
+  providerId        String
+  status            String
+  currency          String?
+  createdAt         DateTime @default(now())
+  updatedAt         DateTime @updatedAt
+  captureId         String?  @unique
+  customId          String?
+  eventId           String
+  feeValue          String?
+  grossValue        String?
+  invoiceId         String?
+  netValue          String?
+  orderId           String?
+  raw               Json
+  providerPaymentId String?
+  amount            Int?
+  plan              String?
+  metadata          Json?
+  userId            String?
+  leadId            String?
+  customerEmail     String?
+  customerName      String?
+  customerPhone     String?
+
+  @@unique([provider, providerId])
+}
+
+model Subscriber {
+  id        String   @id
+  email     String   @unique
+  createdAt DateTime @default(now())
+  source    String?
+}
+
+model WorkforceProfile {
+  id               String   @id @default(cuid())
+  userEmail        String   @unique
+  businessName     String?
+  industry         String?
+  companyPhone     String?
+  about            String?
+  companyEmail     String?
+  replyToEmail     String?
+  hoursOfOperation String?
+  callsPerDay      Int?
+  leadDestination  String? // email, sms, crm (future)
+  aiVoice          String? // Warm Female, Confident Male, etc.
+  aiPersonality    String? // Description of tone/personality
+  aiEnabled        Boolean  @default(true) // master toggle for AI assistant
+  createdAt        DateTime @default(now())
+  updatedAt        DateTime @updatedAt
+}
+
+//
+// ==================== Office (Tier 2) models ====================
+//
+
+model OfficeSetup {
+  id String @id @default(cuid())
+
+  // Link to the authenticated User.id
+  userId String @unique
+  user   User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  officeName    String @default("")
+  officePhone   String @default("")
+  officeEmail   String @default("")
+  replyToEmail  String @default("")
+  aiVoice       String @default("")
+  aiPersonality String @default("")
+  about         String @default("")
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+}
+
+model OfficeCallLog {
+  id String @id @default(cuid())
+
+  // Link to the authenticated User.id
+  userId String
+  user   User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  // "inbound" | "outbound"
+  direction String
+  name      String @default("")
+  phone     String @default("")
+  outcome   String @default("")
+  note      String @default("")
+
+  createdAt DateTime @default(now())
+
+  @@index([userId, createdAt])
+}
+
+//
+// ============== NextAuth / Auth.js models ==============
+//
+
+model Account {
+  id                String  @id @default(cuid())
+  userId            String
+  type              String
+  provider          String
+  providerAccountId String
+  refresh_token     String? @db.Text
+  access_token      String? @db.Text
+  expires_at        Int?
+  id_token          String? @db.Text
+  scope             String?
+  session_state     String?
+  token_type        String?
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([provider, providerAccountId])
+}
+
+model Session {
+  id           String   @id @default(cuid())
+  sessionToken String   @unique
+  userId       String
+  expires      DateTime
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+}
+
+model VerificationToken {
+  identifier String
+  token      String   @unique
+  expires    DateTime
+
+  @@unique([identifier, token])
+}
+
+model EmailDraft {
+  id              String   @id @default(cuid())
+  leadId          String
+  lead            Lead     @relation(fields: [leadId], references: [id], onDelete: Cascade)
+  originalEmailId String? // optional - the inbound Email this draft is replying to
+  subject         String
+  body            String   @db.Text
+  status          String   @default("pending") // "pending" | "sent" | "archived"
+  reason          String? // e.g. "reply", "reengage", "promo"
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+
+  @@index([leadId])
+  @@index([status])
+}
+
+model CallTranscript {
+  id        String   @id @default(cuid())
+  leadId    String
+  direction String // "inbound" or "outbound"
+  phone     String?
+  text      String
+  createdAt DateTime @default(now())
+}
+
+model CalendarConnection {
+  id     String @id @default(cuid())
+  userId String
+
+  provider String @default("google") // google, microsoft (future)
+
+  email      String?
+  calendarId String? @default("primary")
+
+  accessToken  String?
+  refreshToken String?
+  tokenType    String?
+  scope        String?
+  expiryDate   DateTime?
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@unique([userId, provider])
+  @@index([provider])
+}
+
+model WorkforceEntitlement {
+  id               String    @id @default(cuid())
+  userId           String    @unique
+  tier             Int       @default(1) // 1=Assistant, 2=Office, 3=Business
+  status           String    @default("inactive") // active | inactive | past_due | canceled | unpaid
+  priceId          String? // Stripe price_... that granted access
+  customerId       String? // Stripe customer id
+  subscriptionId   String? // Stripe subscription id
+  currentPeriodEnd DateTime?
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([tier])
+  @@index([status])
+}
+
+model AutomationEventLog {
+  id        String   @id @default(cuid())
+  userId    String
+  key       String
+  channel   String
+  kind      String
+  createdAt DateTime @default(now())
+  user      User     @relation(fields: [userId], references: [id])
+
+  @@unique([userId, key])
+  @@index([userId, createdAt])
+}
+
+//
+// ==================== Automation / AI Control ====================
+//
+
+model AutomationSettings {
+  id     String @id @default(cuid())
+  userId String @unique
+
+  enabled Boolean @default(false)
+
+  // Appointment reminders
+  appointmentSmsEnabled     Boolean @default(false)
+  appointmentCallEnabled    Boolean @default(false)
+  appointmentEmailEnabled   Boolean @default(false)
+  appointmentOffsetsMinutes Int[]   @default([60])
+
+  // Business-hour guardrails (prevents reminders firing at 2am)
+  businessStartHour      Int     @default(8)
+  businessEndHour        Int     @default(18)
+  timezone               String  @default("America/Phoenix")
+  // No-show automation (Tier 3)
+  noShowEnabled          Boolean @default(false)
+  noShowAfterMinutes     Int     @default(15)
+  noShowSmsFirst         Boolean @default(true)
+  noShowCallIfNoResponse Boolean @default(true)
+  noShowCallDelayMinutes  Int     @default(15)
+  noShowMaxAttempts      Int     @default(2)
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+}
